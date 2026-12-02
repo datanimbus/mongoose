@@ -6,8 +6,8 @@
 
 const start = require('./common');
 
-const DocumentArray = require('../lib/types/DocumentArray');
-const ArraySubdocument = require('../lib/types/ArraySubdocument');
+const DocumentArray = require('../lib/types/documentArray');
+const ArraySubdocument = require('../lib/types/arraySubdocument');
 const assert = require('assert');
 const idGetter = require('../lib/helpers/schema/idGetter');
 const setValue = require('../lib/utils').setValue;
@@ -63,7 +63,7 @@ describe('types.documentarray', function() {
   afterEach(() => require('./util').clearTestData(db));
   afterEach(() => require('./util').stopRemainingOps(db));
 
-  it('behaves and quacks like an array', function(done) {
+  it('behaves and quacks like an array', function() {
     const a = new MongooseDocumentArray();
 
     assert.ok(a instanceof Array);
@@ -73,17 +73,17 @@ describe('types.documentarray', function() {
 
     assert.deepEqual(a.$atomics().constructor, Object);
 
-    done();
+
   });
 
-  it('#id', function(done) {
+  it('#id', function() {
     let Subdocument = TestDoc();
 
     let sub1 = new Subdocument();
     sub1.title = 'Hello again to all my friends';
     let id = sub1.id;
 
-    let a = new MongooseDocumentArray([sub1]);
+    let a = new MongooseDocumentArray([sub1], 'test', null);
     assert.equal(a.id(id).title, 'Hello again to all my friends');
     assert.equal(a.id(sub1._id).title, 'Hello again to all my friends');
 
@@ -186,12 +186,27 @@ describe('types.documentarray', function() {
 
     a = new MongooseDocumentArray([sub]);
     assert.equal(a.id(id).title, 'Hello again to all my friends');
+  });
 
-    done();
+  it('#id with custom schematype (gh-15725)', function() {
+    const schema = new Schema({ _id: Number, name: String });
+    const Subdocument = TestDoc(schema);
+
+    const sub1 = new Subdocument();
+    sub1._id = 42;
+    sub1.title = 'Hello again to all my friends';
+
+    const parentDoc = { $__: true, $__schema: new Schema({ subdocs: [schema] }) };
+
+    const a = new MongooseDocumentArray([sub1], 'subdocs', parentDoc);
+    assert.equal(a.id('42').title, 'Hello again to all my friends');
+    assert.equal(a.id(sub1.id).title, 'Hello again to all my friends');
+    assert.ok(!a.id('43'));
+    assert.ok(!a.id('not a number'));
   });
 
   describe('inspect', function() {
-    it('works with bad data', function(done) {
+    it('works with bad data', function() {
       let threw = false;
       const a = new MongooseDocumentArray([null]);
       try {
@@ -201,12 +216,12 @@ describe('types.documentarray', function() {
         console.error(err.stack);
       }
       assert.ok(!threw);
-      done();
+
     });
   });
 
   describe('toObject', function() {
-    it('works with bad data', function(done) {
+    it('works with bad data', function() {
       let threw = false;
       const a = new MongooseDocumentArray([null]);
       try {
@@ -216,9 +231,9 @@ describe('types.documentarray', function() {
         console.error(err.stack);
       }
       assert.ok(!threw);
-      done();
+
     });
-    it('passes options to its documents (gh-1415) (gh-4455)', function(done) {
+    it('passes options to its documents (gh-1415) (gh-4455)', function() {
       const subSchema = new Schema({
         title: { type: String }
       });
@@ -239,9 +254,9 @@ describe('types.documentarray', function() {
       const delta = m.$__delta()[1];
       assert.equal(delta.$push.docs.$each[0].changed, undefined);
 
-      done();
+
     });
-    it('uses the correct transform (gh-1412)', function(done) {
+    it('uses the correct transform (gh-1412)', function() {
       const SecondSchema = new Schema({});
 
       SecondSchema.set('toObject', {
@@ -276,12 +291,12 @@ describe('types.documentarray', function() {
       assert.ok(obj.second[1].secondToObject);
       assert.ok(!obj.second[0].firstToObject);
       assert.ok(!obj.second[1].firstToObject);
-      done();
+
     });
   });
 
   describe('create()', function() {
-    it('works', function(done) {
+    it('works', function() {
       const a = new MongooseDocumentArray([]);
       assert.equal(typeof a.create, 'function');
 
@@ -294,53 +309,41 @@ describe('types.documentarray', function() {
       assert.ok(subdoc._id);
       assert.equal(subdoc.name, '100');
       assert.ok(subdoc instanceof ArraySubdocument);
-      done();
+
     });
   });
 
   describe('push()', function() {
-    it('does not re-cast instances of its embedded doc', function(done) {
+    it('does not re-cast instances of its embedded doc', async function() {
       const child = new Schema({ name: String, date: Date });
-      child.pre('save', function(next) {
+      child.pre('save', function() {
         this.date = new Date();
-        next();
       });
       const schema = new Schema({ children: [child] });
       const M = db.model('Test', schema);
       const m = new M();
-      m.save(function(err) {
-        assert.ifError(err);
-        M.findById(m._id, function(err, doc) {
-          assert.ifError(err);
-          const c = doc.children.create({ name: 'first' });
-          assert.equal(c.date, undefined);
-          doc.children.push(c);
-          assert.equal(c.date, undefined);
-          doc.save(function(err) {
-            assert.ifError(err);
-            assert.ok(doc.children[doc.children.length - 1].date);
-            assert.equal(c.date, doc.children[doc.children.length - 1].date);
+      await m.save();
+      let doc = await M.findById(m._id);
+      const c = doc.children.create({ name: 'first' });
+      assert.equal(c.date, undefined);
+      doc.children.push(c);
+      assert.equal(c.date, undefined);
+      await doc.save();
+      assert.ok(doc.children[doc.children.length - 1].date);
+      assert.equal(c.date, doc.children[doc.children.length - 1].date);
 
-            doc.children.push(c);
-            doc.children.push(c);
+      doc.children.push(c);
+      doc.children.push(c);
 
-            doc.save(function(err) {
-              assert.ifError(err);
-              M.findById(m._id, function(err, doc) {
-                assert.ifError(err);
-                assert.equal(doc.children.length, 3);
-                doc.children.forEach(function(child) {
-                  assert.equal(doc.children[0].id, child.id);
-                });
-                done();
-              });
-            });
-          });
-        });
+      await doc.save();
+      doc = await M.findById(m._id);
+      assert.equal(doc.children.length, 3);
+      doc.children.forEach(function(child) {
+        assert.equal(doc.children[0].id, child.id);
       });
     });
 
-    it('corrects #ownerDocument() and index if value was created with array.create() (gh-1385)', function(done) {
+    it('corrects #ownerDocument() and index if value was created with array.create() (gh-1385)', function() {
       const mg = new mongoose.Mongoose();
       const M = mg.model('Test', { docs: [{ name: String }] });
       const m = new M();
@@ -349,10 +352,10 @@ describe('types.documentarray', function() {
       m.docs.push(doc);
       assert.equal(doc.ownerDocument()._id, String(m._id));
       assert.strictEqual(doc.__index, 0);
-      done();
+
     });
 
-    it('corrects #ownerDocument() if value was created with array.create() and set() (gh-7504)', function(done) {
+    it('corrects #ownerDocument() if value was created with array.create() and set() (gh-7504)', function() {
       const M = db.model('Test', {
         docs: [{ name: { type: String, validate: () => false } }]
       });
@@ -363,7 +366,7 @@ describe('types.documentarray', function() {
       assert.strictEqual(doc.__index, 0);
 
       assert.ok(m.validateSync().errors['docs.0.name']);
-      done();
+
     });
 
     it('reports validation errors with correct index path (gh-7724)', function() {
@@ -396,7 +399,7 @@ describe('types.documentarray', function() {
     });
   });
 
-  it('#push should work on ArraySubdocument more than 2 levels deep', function(done) {
+  it('#push should work on ArraySubdocument more than 2 levels deep', async function() {
     const Comments = new Schema();
     Comments.add({
       title: String,
@@ -409,7 +412,7 @@ describe('types.documentarray', function() {
 
     const Post = db.model('BlogPost', BlogPost);
 
-    const p = new Post({ title: 'comment nesting' });
+    let p = new Post({ title: 'comment nesting' });
     const c1 = p.comments.create({ title: 'c1' });
     const c2 = c1.comments.create({ title: 'c2' });
     const c3 = c2.comments.create({ title: 'c3' });
@@ -418,28 +421,17 @@ describe('types.documentarray', function() {
     c1.comments.push(c2);
     c2.comments.push(c3);
 
-    p.save(function(err) {
-      assert.ifError(err);
+    await p.save();
+    p = await Post.findById(p._id);
 
-      Post.findById(p._id, function(err, p) {
-        assert.ifError(err);
-
-        p.comments[0].comments[0].comments[0].comments.push({ title: 'c4' });
-        p.save(function(err) {
-          assert.ifError(err);
-
-          Post.findById(p._id, function(err, p) {
-            assert.ifError(err);
-            assert.equal(p.comments[0].comments[0].comments[0].comments[0].title, 'c4');
-            done();
-          });
-        });
-      });
-    });
+    p.comments[0].comments[0].comments[0].comments.push({ title: 'c4' });
+    await p.save();
+    p = await Post.findById(p._id);
+    assert.equal(p.comments[0].comments[0].comments[0].comments[0].title, 'c4');
   });
 
   describe('required (gh-6364)', function() {
-    it('on top level', function(done) {
+    it('on top level', function() {
       const calls = [];
       const schema = new Schema({
         docs: {
@@ -459,10 +451,10 @@ describe('types.documentarray', function() {
 
       t.validateSync();
       assert.equal(calls.length, 1);
-      done();
+
     });
 
-    it('in arr', function(done) {
+    it('in arr', async function() {
       const calls = [];
       const schema = new Schema({
         docs: [{
@@ -476,7 +468,7 @@ describe('types.documentarray', function() {
 
       mongoose.deleteModel(/Test/);
       const T = mongoose.model('Test', schema);
-      const t = new T({});
+      let t = new T({});
       t.docs.push(null);
       t.docs.push({ name: 'test2' });
 
@@ -484,17 +476,71 @@ describe('types.documentarray', function() {
       assert.equal(calls.length, 2);
       assert.ok(err);
       assert.ok(err.errors['docs.0']);
-      done();
+
+      t = new T({});
+      t.docs.push(null);
+      t.docs.push({ name: 'test2' });
+      const asyncErr = await t.validate().then(() => null, err => err);
+      assert.equal(calls.length, 4);
+      assert.ok(asyncErr);
+      assert.ok(asyncErr.errors['docs.0']);
+    });
+  });
+
+  describe('avoids double validating document array elements', function() {
+    it('when an element is modified before the array itself (gh-16522)', async function() {
+      const calls = [];
+      const schema = new Schema({
+        arr: [new Schema({ n: { type: String, validate(v) { calls.push(v); return true; } } })]
+      });
+      mongoose.deleteModel(/Test/);
+      const T = mongoose.model('Test', schema);
+
+      const raw = new T({ arr: [{ n: 'a' }, { n: 'b' }] }).toObject();
+      raw._id = raw._id || new mongoose.Types.ObjectId();
+      const doc = T.hydrate(raw);
+
+      // `arr.0` lands in `activePaths` before `arr` does, so the element path
+      // and the array path both end up describing the same work.
+      doc.arr[0] = { n: 'z' };
+      doc.arr.push({ n: 'c' });
+
+      calls.length = 0;
+      await doc.validate();
+      assert.deepStrictEqual(calls, ['z', 'b', 'c']);
+
+      calls.length = 0;
+      doc.validateSync();
+      assert.deepStrictEqual(calls, ['z', 'b', 'c']);
+    });
+
+    it('validates each element once with validateAllPaths (gh-16522)', async function() {
+      const calls = [];
+      const schema = new Schema({
+        arr: [new Schema({ n: { type: String, validate(v) { calls.push(v); return true; } } })]
+      });
+      mongoose.deleteModel(/Test/);
+      const T = mongoose.model('Test', schema);
+
+      // `validateAllPaths` lists the array and every element, but validating a
+      // document array already validates each element, so listing both would
+      // run every subdocument's validators twice.
+      calls.length = 0;
+      new T({ arr: [{ n: 'p' }, { n: 'q' }] }).validateSync(undefined, { validateAllPaths: true });
+      assert.deepStrictEqual(calls, ['p', 'q']);
+
+      calls.length = 0;
+      await new T({ arr: [{ n: 'p' }, { n: 'q' }] }).validate({ validateAllPaths: true });
+      assert.deepStrictEqual(calls, ['p', 'q']);
     });
   });
 
   describe('invalidate()', function() {
-    it('works', function(done) {
+    it('works', async function() {
       const schema = new Schema({ docs: [{ name: 'string' }] });
-      schema.pre('validate', function(next) {
+      schema.pre('validate', function() {
         const subdoc = this.docs[this.docs.length - 1];
         subdoc.invalidate('name', 'boo boo', '%');
-        next();
       });
       mongoose.deleteModel(/Test/);
       const T = mongoose.model('Test', schema);
@@ -506,28 +552,24 @@ describe('types.documentarray', function() {
         // has no parent array
         subdoc.invalidate('name', 'junk', 47);
       });
-      t.validate(function() {
-        const e = t.errors['docs.0.name'];
-        assert.ok(e);
-        assert.equal(e.path, 'docs.0.name');
-        assert.equal(e.kind, 'user defined');
-        assert.equal(e.message, 'boo boo');
-        assert.equal(e.value, '%');
-        done();
-      });
+      await t.validate().catch(() => {});
+      const e = t.errors['docs.0.name'];
+      assert.ok(e);
+      assert.equal(e.path, 'docs.0.name');
+      assert.equal(e.kind, 'user defined');
+      assert.equal(e.message, 'boo boo');
+      assert.equal(e.value, '%');
     });
 
-    it('handles validation failures', function(done) {
+    it('handles validation failures', async function() {
       const nested = new Schema({ v: { type: Number, max: 30 } });
       const schema = new Schema({
         docs: [nested]
       });
       const M = db.model('Test', schema);
       const m = new M({ docs: [{ v: 900 }] });
-      m.save(function(err) {
-        assert.equal(err.errors['docs.0.v'].value, 900);
-        done();
-      });
+      const err = await m.save().then(() => null, err => err);
+      assert.equal(err.errors['docs.0.v'].value, 900);
     });
 
     it('clears listeners on cast error (gh-6723)', function() {
@@ -779,5 +821,1503 @@ describe('types.documentarray', function() {
     });
 
     assert.equal(doc.myMap.get('foo').$path(), 'myMap.foo');
+  });
+
+  it('bubbles up validation errors from doubly nested doc arrays (gh-14101)', async function() {
+    const optionsSchema = new mongoose.Schema({
+      val: {
+        type: Number,
+        required: true
+      }
+    });
+
+    const testSchema = new mongoose.Schema({
+      name: String,
+      options: {
+        type: [[optionsSchema]],
+        required: true
+      }
+    });
+
+    const Test = db.model('Test', testSchema);
+
+    await assert.rejects(
+      Test.create({ name: 'test', options: [[{ val: null }]] }),
+      /options.0.0.val: Path `val` is required./
+    );
+  });
+
+  it('tracks changes to arrays inside subdocs of doubly nested doc arrays after init', async function() {
+    const cellSchema = new mongoose.Schema({
+      name: String,
+      tags: [String],
+      children: [new mongoose.Schema({ v: Number }, { _id: false })]
+    }, { _id: false });
+    const Test = db.model('Test', new mongoose.Schema({ grid: [[cellSchema]] }));
+
+    const { _id } = await Test.create({
+      grid: [
+        [{ name: 'a', tags: ['a1'], children: [] }, { name: 'b', tags: ['b1'], children: [] }],
+        [{ name: 'c', tags: ['c1', 'c2'], children: [{ v: 1 }, { v: 2 }] }]
+      ]
+    });
+
+    const doc = await Test.findById(_id).orFail();
+    doc.grid[0][1].tags.push('b2');
+    doc.grid[1][0].tags.push('c3');
+    doc.grid[1][0].children[1].v = 3;
+    assert.deepStrictEqual(doc.$getChanges(), {
+      $push: {
+        'grid.0.1.tags': { $each: ['b2'] },
+        'grid.1.0.tags': { $each: ['c3'] }
+      },
+      $set: { 'grid.1.0.children.1.v': 3 },
+      $inc: { __v: 1 }
+    });
+    await doc.save();
+
+    const fromDb = await Test.findById(_id).lean().orFail();
+    assert.deepStrictEqual(fromDb.grid[0][1].tags, ['b1', 'b2']);
+    assert.deepStrictEqual(fromDb.grid[1][0].tags, ['c1', 'c2', 'c3']);
+    assert.deepStrictEqual(fromDb.grid[1][0].children, [{ v: 1 }, { v: 3 }]);
+  });
+
+  it('stores all schematype options in the embedded schematype', function() {
+    const schema = new mongoose.Schema({
+      docArr: [{
+        type: new mongoose.Schema({ name: String }),
+        someCustomOption: 'test 42'
+      }]
+    });
+    assert.strictEqual(schema.path('docArr').getEmbeddedSchemaType().options.someCustomOption, 'test 42');
+  });
+
+  it('updates __index when reassigning array with reordered subdocs (gh-15973)', async function() {
+    const childSchema = new mongoose.Schema({
+      id: Number,
+      v: Number
+    });
+
+    const parentSchema = new mongoose.Schema({
+      _id: String,
+      array: {
+        type: [childSchema],
+        _id: false
+      }
+    });
+
+    const Test = db.model('Test', parentSchema);
+
+    await Test.deleteOne({ _id: 'test' });
+    await Test.create({
+      _id: 'test',
+      array: [
+        { id: 1, v: 0 },
+        { id: 2, v: 0 }
+      ]
+    });
+
+    const doc = await Test.findById('test').orFail();
+
+    // Reassign array with elements in reversed order
+    doc.array = [doc.array[1], doc.array[0]];
+    await doc.save();
+
+    // Modify the first element (which was originally at index 1)
+    doc.array[0].v = 999;
+
+    // The modified path should be array.0.v, not array.1.v
+    assert.ok(doc.modifiedPaths().includes('array.0.v'));
+    assert.ok(!doc.modifiedPaths().includes('array.1.v'));
+
+    await doc.save();
+
+    const fetched = await Test.findById('test').orFail().lean();
+    assert.strictEqual(fetched.array[0].v, 999);
+    assert.strictEqual(fetched.array[1].v, 0);
+  });
+
+  describe('document array indexes after removal', function() {
+    it('reindexes subdocs after pull() so subsequent nested changes save correctly', async function() {
+      // Arrange
+      const { User, user } = await createTestContext();
+      user.addresses.pull(user.addresses[0]._id);
+      await user.save();
+      assert.strictEqual(user.isModified(), false, 'sanity: saved doc starts clean');
+
+      // Act
+      user.addresses[0].city = 'New York';
+
+      // Assert
+      assert.strictEqual(
+        user.addresses[0].$__fullPath('city'),
+        'addresses.0.city',
+        'first remaining subdoc should use its current array index'
+      );
+      assert.deepStrictEqual(user.modifiedPaths(), ['addresses', 'addresses.0', 'addresses.0.city']);
+      assert.deepStrictEqual(user.$getChanges(), { $set: { 'addresses.0.city': 'New York' } });
+
+      await user.save();
+      const fetched = await User.findById(user._id).orFail().lean();
+      assert.strictEqual(fetched.addresses[0].city, 'New York');
+      assert.strictEqual(fetched.addresses[1].city, 'Denver');
+    });
+
+    it('reindexes subdocs after splice() so subsequent nested changes save correctly', async function() {
+      // Arrange
+      const { User, user } = await createTestContext();
+      user.addresses.splice(0, 1);
+      await user.save();
+      assert.strictEqual(user.isModified(), false, 'sanity: saved doc starts clean');
+
+      // Act
+      user.addresses[0].city = 'New York';
+
+      // Assert
+      assert.strictEqual(
+        user.addresses[0].$__fullPath('city'),
+        'addresses.0.city',
+        'first remaining subdoc should use its current array index'
+      );
+      assert.deepStrictEqual(user.modifiedPaths(), ['addresses', 'addresses.0', 'addresses.0.city']);
+      assert.deepStrictEqual(user.$getChanges(), { $set: { 'addresses.0.city': 'New York' } });
+
+      await user.save();
+      const fetched = await User.findById(user._id).orFail().lean();
+      assert.strictEqual(fetched.addresses[0].city, 'New York');
+      assert.strictEqual(fetched.addresses[1].city, 'Denver');
+    });
+
+    it('reindexes subdocs after shift() so subsequent nested changes save correctly', async function() {
+      // Arrange
+      const { User, user } = await createTestContext();
+      user.addresses.shift();
+      await user.save();
+      assert.strictEqual(user.isModified(), false, 'sanity: saved doc starts clean');
+
+      // Act
+      user.addresses[0].city = 'New York';
+
+      // Assert
+      assert.strictEqual(
+        user.addresses[0].$__fullPath('city'),
+        'addresses.0.city',
+        'first remaining subdoc should use its current array index'
+      );
+      assert.deepStrictEqual(user.modifiedPaths(), ['addresses', 'addresses.0', 'addresses.0.city']);
+      assert.deepStrictEqual(user.$getChanges(), { $set: { 'addresses.0.city': 'New York' } });
+
+      await user.save();
+      const fetched = await User.findById(user._id).orFail().lean();
+      assert.strictEqual(fetched.addresses[0].city, 'New York');
+      assert.strictEqual(fetched.addresses[1].city, 'Denver');
+    });
+
+    it('reindexes subdocs after $shift() so subsequent nested changes save correctly', async function() {
+      // Arrange
+      const { User, user } = await createTestContext();
+      user.addresses.$shift();
+      await user.save();
+      assert.strictEqual(user.isModified(), false, 'sanity: saved doc starts clean');
+
+      // Act
+      user.addresses[0].city = 'New York';
+
+      // Assert
+      assert.strictEqual(
+        user.addresses[0].$__fullPath('city'),
+        'addresses.0.city',
+        'first remaining subdoc should use its current array index'
+      );
+      assert.deepStrictEqual(user.modifiedPaths(), ['addresses', 'addresses.0', 'addresses.0.city']);
+      assert.deepStrictEqual(user.$getChanges(), { $set: { 'addresses.0.city': 'New York' } });
+
+      await user.save();
+      const fetched = await User.findById(user._id).orFail().lean();
+      assert.strictEqual(fetched.addresses[0].city, 'New York');
+      assert.strictEqual(fetched.addresses[1].city, 'Denver');
+    });
+
+    async function createTestContext() {
+      const addressSchema = new mongoose.Schema({
+        street: String,
+        city: String
+      });
+      const userSchema = new mongoose.Schema({
+        name: String,
+        addresses: [addressSchema]
+      });
+      const User = db.model('UserDocumentArrayIndex', userSchema);
+      const user = new User({
+        name: 'John',
+        addresses: [
+          { street: '1 Main', city: 'Boston' },
+          { street: '2 Main', city: 'Chicago' },
+          { street: '3 Main', city: 'Denver' }
+        ]
+      });
+      await user.save();
+
+      return { User, user };
+    }
+  });
+
+  describe('document array indexes after reordering', function() {
+    it('reindexes subdocs after unshift() so subsequent nested changes save correctly', async function() {
+      // Arrange
+      const { User, user } = await createTestContext();
+      user.addresses.unshift({ street: '0 Main', city: 'Amsterdam' });
+      await user.save();
+      assert.strictEqual(user.isModified(), false, 'sanity: saved doc starts clean');
+
+      // Act
+      user.addresses[1].city = 'New York';
+
+      // Assert
+      assert.strictEqual(
+        user.addresses[1].$__fullPath('city'),
+        'addresses.1.city',
+        'shifted subdoc should use its current array index'
+      );
+      assert.deepStrictEqual(user.modifiedPaths(), ['addresses', 'addresses.1', 'addresses.1.city']);
+      assert.deepStrictEqual(user.$getChanges(), { $set: { 'addresses.1.city': 'New York' } });
+
+      await user.save();
+      const fetched = await User.findById(user._id).orFail().lean();
+      assert.deepStrictEqual(
+        fetched.addresses.map(address => address.city),
+        ['Amsterdam', 'New York', 'Chicago', 'Denver']
+      );
+    });
+
+    it('reindexes subdocs after positioned push() so subsequent nested changes save correctly', async function() {
+      // Arrange
+      const { User, user } = await createTestContext();
+      user.addresses.push({
+        $each: [
+          { street: '0 Main', city: 'Amsterdam' },
+          { street: '0 Main', city: 'Rotterdam' }
+        ],
+        $position: 0
+      });
+      await user.save();
+      assert.strictEqual(user.isModified(), false, 'sanity: saved doc starts clean');
+
+      // Act
+      user.addresses[1].city = 'New York';
+
+      // Assert
+      assert.strictEqual(
+        user.addresses[0].$__fullPath('city'),
+        'addresses.0.city',
+        'first positioned pushed subdoc should use its current array index'
+      );
+      assert.strictEqual(
+        user.addresses[1].$__fullPath('city'),
+        'addresses.1.city',
+        'second positioned pushed subdoc should use its current array index'
+      );
+      assert.deepStrictEqual(user.modifiedPaths(), ['addresses', 'addresses.1', 'addresses.1.city']);
+      assert.deepStrictEqual(user.$getChanges(), { $set: { 'addresses.1.city': 'New York' } });
+
+      await user.save();
+      const fetched = await User.findById(user._id).orFail().lean();
+      assert.deepStrictEqual(
+        fetched.addresses.map(address => address.city),
+        ['Amsterdam', 'New York', 'Boston', 'Chicago', 'Denver']
+      );
+    });
+
+    it('does not restamp existing subdocs after append-only push()', async function() {
+      // Arrange
+      const { user } = await createTestContext();
+      const originalSetIndex = user.addresses[0].$setIndex;
+      let setIndexCalls = 0;
+      user.addresses[0].$setIndex = function(index) {
+        ++setIndexCalls;
+        return originalSetIndex.call(this, index);
+      };
+
+      // Act
+      user.addresses.push({ street: '4 Main', city: 'Austin' });
+
+      // Assert
+      assert.strictEqual(setIndexCalls, 0);
+      assert.strictEqual(
+        user.addresses[3].$__fullPath('city'),
+        'addresses.3.city',
+        'appended subdoc should use its appended array index'
+      );
+      assert.deepStrictEqual(user.$getChanges(), {
+        $push: {
+          addresses: {
+            $each: [{ street: '4 Main', city: 'Austin', _id: user.addresses[3]._id }]
+          }
+        },
+        $inc: { __v: 1 }
+      });
+    });
+
+    it('reindexes subdocs after sort() so subsequent nested changes save correctly', async function() {
+      // Arrange
+      const { User, user } = await createTestContext();
+      user.addresses.sort((a, b) => b.city.localeCompare(a.city));
+      await user.save();
+      assert.strictEqual(user.isModified(), false, 'sanity: saved doc starts clean');
+
+      // Act
+      user.addresses[0].city = 'New York';
+
+      // Assert
+      assert.strictEqual(
+        user.addresses[0].$__fullPath('city'),
+        'addresses.0.city',
+        'sorted subdoc should use its current array index'
+      );
+      assert.deepStrictEqual(user.modifiedPaths(), ['addresses', 'addresses.0', 'addresses.0.city']);
+      assert.deepStrictEqual(user.$getChanges(), { $set: { 'addresses.0.city': 'New York' } });
+
+      await user.save();
+      const fetched = await User.findById(user._id).orFail().lean();
+      assert.deepStrictEqual(
+        fetched.addresses.map(address => address.city),
+        ['New York', 'Chicago', 'Boston']
+      );
+    });
+
+    it('keeps subdoc indexes correct after reverse() so subsequent nested changes save correctly', async function() {
+      // Arrange
+      const { User, user } = await createTestContext();
+      user.addresses.reverse();
+      await user.save();
+      assert.strictEqual(user.isModified(), false, 'sanity: saved doc starts clean');
+
+      // Act
+      user.addresses[0].city = 'New York';
+
+      // Assert
+      assert.strictEqual(
+        user.addresses[0].$__fullPath('city'),
+        'addresses.0.city',
+        'reversed subdoc should use its current array index'
+      );
+      assert.deepStrictEqual(user.modifiedPaths(), ['addresses', 'addresses.0', 'addresses.0.city']);
+      assert.deepStrictEqual(user.$getChanges(), { $set: { 'addresses.0.city': 'New York' } });
+
+      await user.save();
+      const fetched = await User.findById(user._id).orFail().lean();
+      assert.deepStrictEqual(
+        fetched.addresses.map(address => address.city),
+        ['New York', 'Chicago', 'Boston']
+      );
+    });
+
+    it('registers full array atomics after reverse() follows append-only push()', async function() {
+      // Arrange
+      const { user } = await createTestContext();
+      user.addresses.push({ street: '4 Main', city: 'Austin' });
+      assert.deepStrictEqual(Object.keys(user.addresses.$atomics()), ['$push'], 'sanity: append-only push starts as $push');
+
+      // Act
+      const ret = user.addresses.reverse();
+
+      // Assert
+      assert.strictEqual(ret, user.addresses);
+      assert.deepStrictEqual(Object.keys(user.addresses.$atomics()), ['$set']);
+      assert.deepStrictEqual(
+        user.addresses.$atomics().$set.map(address => address.city),
+        ['Austin', 'Denver', 'Chicago', 'Boston']
+      );
+      assert.deepStrictEqual(user.$getChanges(), {
+        $set: {
+          addresses: [
+            { street: '4 Main', city: 'Austin', _id: user.addresses[0]._id },
+            { street: '3 Main', city: 'Denver', _id: user.addresses[1]._id },
+            { street: '2 Main', city: 'Chicago', _id: user.addresses[2]._id },
+            { street: '1 Main', city: 'Boston', _id: user.addresses[3]._id }
+          ]
+        },
+        $inc: { __v: 1 }
+      });
+    });
+
+    async function createTestContext() {
+      const addressSchema = new mongoose.Schema({
+        street: String,
+        city: String
+      });
+      const userSchema = new mongoose.Schema({
+        name: String,
+        addresses: [addressSchema]
+      });
+      const User = db.model('UserDocumentArrayReorderIndex', userSchema);
+      const user = new User({
+        name: 'John',
+        addresses: [
+          { street: '1 Main', city: 'Boston' },
+          { street: '2 Main', city: 'Chicago' },
+          { street: '3 Main', city: 'Denver' }
+        ]
+      });
+      await user.save();
+
+      return { User, user };
+    }
+  });
+
+  describe('document array indexes after addToSet', function() {
+    it('reindexes subdocs after addToSet() skips a duplicate so subsequent nested changes save correctly', async function() {
+      // Arrange
+      const { User, user } = await createTestContext();
+      const added = user.addresses.addToSet(
+        { _id: user.addresses[0]._id, street: '1 Main', city: 'Boston' },
+        { street: '4 Main', city: 'Amsterdam' },
+        { street: '5 Main', city: 'Rotterdam' }
+      );
+      assert.deepStrictEqual(
+        added.map(address => address.city),
+        ['Amsterdam', 'Rotterdam'],
+        'sanity: the duplicate is skipped and only the new subdocs are added'
+      );
+      assert.deepStrictEqual(
+        user.addresses.map(address => address.city),
+        ['Boston', 'Chicago', 'Denver', 'Amsterdam', 'Rotterdam']
+      );
+      await user.save();
+      assert.strictEqual(user.isModified(), false, 'sanity: saved doc starts clean');
+
+      // Act
+      user.addresses[3].city = 'New York';
+
+      // Assert
+      assert.deepStrictEqual(
+        user.addresses.map(address => address.__index),
+        [0, 1, 2, 3, 4]
+      );
+      assert.strictEqual(
+        user.addresses[3].$__fullPath('city'),
+        'addresses.3.city',
+        'subdoc added after a skipped duplicate should use its current array index'
+      );
+      assert.deepStrictEqual(user.modifiedPaths(), ['addresses', 'addresses.3', 'addresses.3.city']);
+      assert.deepStrictEqual(user.$getChanges(), { $set: { 'addresses.3.city': 'New York' } });
+
+      await user.save();
+      const fetched = await User.findById(user._id).orFail().lean();
+      assert.deepStrictEqual(
+        fetched.addresses.map(address => address.city),
+        ['Boston', 'Chicago', 'Denver', 'New York', 'Rotterdam']
+      );
+    });
+
+    it('reports validation errors on addToSet() subdocs at their current array index', async function() {
+      // Arrange
+      const { user } = await createTestContext();
+      user.addresses.addToSet(
+        { _id: user.addresses[0]._id, street: '1 Main', city: 'Boston' },
+        { city: 'Amsterdam' }
+      );
+
+      // Act
+      const err = user.validateSync();
+
+      // Assert
+      assert.deepStrictEqual(Object.keys(err.errors), ['addresses.3.street']);
+    });
+
+    async function createTestContext() {
+      const addressSchema = new mongoose.Schema({
+        street: { type: String, required: true },
+        city: String
+      });
+      const userSchema = new mongoose.Schema({
+        name: String,
+        addresses: [addressSchema]
+      });
+      const User = db.model('UserDocumentArrayAddToSetIndex', userSchema);
+      const user = new User({
+        name: 'John',
+        addresses: [
+          { street: '1 Main', city: 'Boston' },
+          { street: '2 Main', city: 'Chicago' },
+          { street: '3 Main', city: 'Denver' }
+        ]
+      });
+      await user.save();
+
+      return { User, user };
+    }
+  });
+
+  describe('document array populated paths', function() {
+    it('updates top-level populated() after sort() reorders a document array', async function() {
+      // Arrange
+      const { Trip, locations, trip, getPopulatedLocationIds } = await createTestContext();
+      const fromDb = await Trip.findById(trip._id).orFail().populate('stops.location');
+      assert.deepStrictEqual(
+        getPopulatedLocationIds(fromDb),
+        locations.map(location => location._id.toString())
+      );
+
+      // Act
+      fromDb.stops.sort((left, right) => left.sequence - right.sequence);
+
+      // Assert
+      assert.deepStrictEqual(
+        getPopulatedLocationIds(fromDb),
+        [
+          locations[1]._id.toString(),
+          locations[0]._id.toString(),
+          locations[2]._id.toString()
+        ]
+      );
+    });
+
+    it('updates top-level populated() after reverse() reorders a document array', async function() {
+      // Arrange
+      const { Trip, locations, trip, getPopulatedLocationIds } = await createTestContext();
+      const fromDb = await Trip.findById(trip._id).orFail().populate('stops.location');
+      assert.deepStrictEqual(
+        getPopulatedLocationIds(fromDb),
+        locations.map(location => location._id.toString())
+      );
+
+      // Act
+      fromDb.stops.reverse();
+
+      // Assert
+      assert.deepStrictEqual(
+        getPopulatedLocationIds(fromDb),
+        [
+          locations[2]._id.toString(),
+          locations[1]._id.toString(),
+          locations[0]._id.toString()
+        ]
+      );
+    });
+
+    it('updates top-level populated() after pop() removes the last subdoc', async function() {
+      // Arrange
+      const { Trip, locations, trip, getPopulatedLocationIds } = await createTestContext();
+      const fromDb = await Trip.findById(trip._id).orFail().populate('stops.location');
+      assert.deepStrictEqual(
+        getPopulatedLocationIds(fromDb),
+        locations.map(location => location._id.toString())
+      );
+
+      // Act
+      fromDb.stops.pop();
+
+      // Assert
+      assert.deepStrictEqual(
+        getPopulatedLocationIds(fromDb),
+        [locations[0]._id.toString(), locations[1]._id.toString()]
+      );
+    });
+
+    it('updates top-level populated() after $pop() removes the last subdoc', async function() {
+      // Arrange
+      const { Trip, locations, trip, getPopulatedLocationIds } = await createTestContext();
+      const fromDb = await Trip.findById(trip._id).orFail().populate('stops.location');
+      assert.deepStrictEqual(
+        getPopulatedLocationIds(fromDb),
+        locations.map(location => location._id.toString())
+      );
+
+      // Act
+      fromDb.stops.$pop();
+
+      // Assert
+      assert.deepStrictEqual(
+        getPopulatedLocationIds(fromDb),
+        [locations[0]._id.toString(), locations[1]._id.toString()]
+      );
+    });
+
+    async function createTestContext() {
+      const locationSchema = new Schema({ name: String });
+      const stopSchema = new Schema({
+        location: { type: Schema.Types.ObjectId, ref: 'Location' },
+        sequence: Number
+      });
+      const tripSchema = new Schema({
+        name: String,
+        stops: [stopSchema]
+      });
+      const Location = db.model('Location', locationSchema);
+      const Trip = db.model('Trip', tripSchema);
+      const locations = await Location.create([
+        { name: 'Boston' },
+        { name: 'Chicago' },
+        { name: 'Denver' }
+      ]);
+      const trip = await Trip.create({
+        name: 'Route planning',
+        stops: [
+          { location: locations[0]._id, sequence: 2 },
+          { location: locations[1]._id, sequence: 1 },
+          { location: locations[2]._id, sequence: 3 }
+        ]
+      });
+
+      return { Trip, locations, trip, getPopulatedLocationIds };
+    }
+
+    function getPopulatedLocationIds(trip) {
+      return trip.populated('stops.location').map(id => id.toString());
+    }
+  });
+
+  describe('document array reassigned with existing subdocs', function() {
+    function getModel() {
+      const schema = new mongoose.Schema({
+        items: [{ name: String, qty: Number, tags: [{ label: String }] }]
+      });
+      return db.model('Test', schema);
+    }
+
+    async function createDoc(Test) {
+      return Test.create({
+        items: [
+          { name: 'apple', qty: 1, tags: [{ label: 'a1' }, { label: 'a2' }] },
+          { name: 'pear', qty: 2, tags: [{ label: 'p1' }] },
+          { name: 'fig', qty: 3, tags: [] }
+        ]
+      });
+    }
+
+    it('tracks changes under the new index after assigning reordered plain objects', async function() {
+      const Test = getModel();
+      const doc = await createDoc(Test);
+      const pear = doc.items[1];
+
+      doc.items = doc.items.map(item => item.toObject()).reverse();
+      await doc.save();
+
+      // only the subdoc that stays at the same index is reused (gh-16673)
+      assert.ok(doc.items[1] === pear);
+      assert.deepStrictEqual(doc.items.map(item => item.__index), [0, 1, 2]);
+
+      doc.items[2].qty = 100;
+      doc.items[0].name = 'FIG';
+      assert.deepStrictEqual(doc.$getChanges().$set, { 'items.2.qty': 100, 'items.0.name': 'FIG' });
+      await doc.save();
+
+      const fetched = await Test.findById(doc._id).orFail().lean();
+      assert.deepStrictEqual(fetched.items.map(item => `${item.name}=${item.qty}`), ['FIG=3', 'pear=2', 'apple=100']);
+    });
+
+    it('tracks changes under the new index after setting a lean() copy with an element removed', async function() {
+      const Test = getModel();
+      const doc = await createDoc(Test);
+
+      const { items } = await Test.findById(doc._id).orFail().lean();
+      doc.set({ items: items.slice(1) });
+      await doc.save();
+
+      doc.items[0].qty = 20;
+      await doc.save();
+
+      const fetched = await Test.findById(doc._id).orFail().lean();
+      assert.deepStrictEqual(fetched.items.map(item => `${item.name}=${item.qty}`), ['pear=20', 'fig=3']);
+    });
+
+    it('tracks changes under the new index for nested document arrays', async function() {
+      const Test = getModel();
+      const doc = await createDoc(Test);
+
+      doc.items = doc.items.map(item => item.toObject()).reverse();
+      doc.items[2].tags = doc.items[2].tags.map(tag => tag.toObject()).reverse();
+      await doc.save();
+
+      doc.items[2].tags[1].label = 'A1';
+      doc.items[1].tags[0].label = 'P1';
+      assert.deepStrictEqual(doc.$getChanges().$set, { 'items.2.tags.1.label': 'A1', 'items.1.tags.0.label': 'P1' });
+      await doc.save();
+
+      const fetched = await Test.findById(doc._id).orFail().lean();
+      assert.deepStrictEqual(fetched.items.map(item => item.tags.map(tag => tag.label)), [[], ['P1'], ['a2', 'A1']]);
+    });
+
+    it('does not put the same subdoc at two positions when an _id is listed twice', async function() {
+      const Test = getModel();
+      const doc = await createDoc(Test);
+
+      const pear = doc.items[1].toObject();
+      doc.items = [pear, pear];
+      assert.ok(doc.items[0] !== doc.items[1]);
+      assert.deepStrictEqual(doc.items.map(item => item.__index), [0, 1]);
+      await doc.save();
+
+      doc.items[1].qty = 200;
+      assert.strictEqual(doc.items[0].qty, 2);
+      await doc.save();
+
+      const fetched = await Test.findById(doc._id).orFail().lean();
+      assert.deepStrictEqual(fetched.items.map(item => item.qty), [2, 200]);
+    });
+
+    it('deleteOne() removes a reused subdoc from the new array', async function() {
+      const Test = getModel();
+      const doc = await createDoc(Test);
+
+      // unchanged copy, so `items` isn't modified and only the subdocs are reused
+      doc.items = doc.items.map(item => item.toObject());
+      assert.ok(doc.items[0].parentArray() === doc.items);
+      doc.items[0].deleteOne();
+      assert.deepStrictEqual(doc.items.map(item => item.name), ['pear', 'fig']);
+      await doc.save();
+
+      const fetched = await Test.findById(doc._id).orFail().lean();
+      assert.deepStrictEqual(fetched.items.map(item => item.name), ['pear', 'fig']);
+    });
+
+    it('deleteOne() removes a subdoc from the new array after assigning a copy of the subdocs', async function() {
+      const Test = getModel();
+      const doc = await createDoc(Test);
+
+      doc.items = doc.items.slice();
+      assert.ok(doc.items[0].parentArray() === doc.items);
+      doc.items[0].deleteOne();
+      assert.deepStrictEqual(doc.items.map(item => item.name), ['pear', 'fig']);
+      await doc.save();
+
+      const fetched = await Test.findById(doc._id).orFail().lean();
+      assert.deepStrictEqual(fetched.items.map(item => item.name), ['pear', 'fig']);
+    });
+
+    it('deleteOne() on a nested subdoc of a reused subdoc removes it from the current array', async function() {
+      const Test = getModel();
+      const doc = await createDoc(Test);
+
+      doc.items = doc.items.map(item => item.toObject()).slice(1);
+      await doc.save();
+
+      assert.ok(doc.items[0].tags[0].parentArray() === doc.items[0].tags);
+      doc.items[0].tags[0].deleteOne();
+      assert.strictEqual(doc.items[0].tags.length, 0);
+      await doc.save();
+
+      const fetched = await Test.findById(doc._id).orFail().lean();
+      assert.deepStrictEqual(fetched.items.map(item => item.tags.length), [0, 0]);
+    });
+
+    it('leaves existing subdocs untouched when casting the new array fails', async function() {
+      const schema = new mongoose.Schema({
+        items: [new mongoose.Schema({ name: String, qty: Number }, { strict: 'throw' })]
+      });
+      const Test = db.model('Test', schema);
+      const doc = await Test.create({ items: [{ name: 'apple', qty: 1 }, { name: 'pear', qty: 2 }] });
+      const items = doc.items;
+
+      // `bogus` is not in the schema, so casting the second element throws
+      doc.items = [doc.items[0].toObject(), { name: 'fig', bogus: true }];
+      assert.ok(doc.validateSync().errors['items']);
+
+      assert.ok(doc.items === items);
+      assert.deepStrictEqual(doc.items.map(item => item.__index), [0, 1]);
+      assert.ok(doc.items[0].parentArray() === items);
+      doc.items[1].qty = 20;
+      assert.deepStrictEqual(doc.$getChanges().$set, { 'items.1.qty': 20 });
+    });
+  });
+
+  it('clones subdoc when same subdoc reference appears multiple times in array (gh-15973)', async function() {
+    const childSchema = new mongoose.Schema({
+      id: Number,
+      v: Number
+    });
+
+    const parentSchema = new mongoose.Schema({
+      _id: String,
+      array: {
+        type: [childSchema],
+        _id: false
+      }
+    });
+
+    const Test = db.model('Test', parentSchema);
+
+    await Test.deleteOne({ _id: 'test' });
+    await Test.create({
+      _id: 'test',
+      array: [{ id: 1, v: 0 }]
+    });
+
+    const doc = await Test.findById('test').orFail();
+
+    // Add the same subdocument twice
+    const subdoc = doc.array[0];
+    doc.array = [subdoc, subdoc];
+
+    // The two array elements should be different objects (cloned)
+    assert.notStrictEqual(doc.array[0], doc.array[1]);
+    assert.strictEqual(doc.array[0].__index, 0);
+    assert.strictEqual(doc.array[1].__index, 1);
+
+    await doc.save();
+
+    // Modify only the second element
+    doc.array[1].v = 999;
+
+    // Should only affect array[1], not array[0]
+    assert.strictEqual(doc.array[0].v, 0);
+    assert.strictEqual(doc.array[1].v, 999);
+    assert.ok(doc.modifiedPaths().includes('array.1.v'));
+    assert.ok(!doc.modifiedPaths().includes('array.0.v'));
+
+    await doc.save();
+
+    const fetched = await Test.findById('test').orFail().lean();
+    assert.strictEqual(fetched.array[0].v, 0);
+    assert.strictEqual(fetched.array[1].v, 999);
+  });
+
+  describe('document array indexes after addToSet', function() {
+    it('reindexes subdocs after addToSet() skips a duplicate so subsequent nested changes save correctly', async function() {
+      // Arrange
+      const { User, user } = await createTestContext();
+      const added = user.addresses.addToSet(
+        { _id: user.addresses[0]._id, street: '1 Main', city: 'Boston' },
+        { street: '4 Main', city: 'Amsterdam' },
+        { street: '5 Main', city: 'Rotterdam' }
+      );
+      assert.deepStrictEqual(
+        added.map(address => address.city),
+        ['Amsterdam', 'Rotterdam'],
+        'sanity: the duplicate is skipped and only the new subdocs are added'
+      );
+      assert.deepStrictEqual(
+        user.addresses.map(address => address.city),
+        ['Boston', 'Chicago', 'Denver', 'Amsterdam', 'Rotterdam']
+      );
+      await user.save();
+      assert.strictEqual(user.isModified(), false, 'sanity: saved doc starts clean');
+
+      // Act
+      user.addresses[3].city = 'New York';
+
+      // Assert
+      assert.deepStrictEqual(
+        user.addresses.map(address => address.__index),
+        [0, 1, 2, 3, 4]
+      );
+      assert.strictEqual(
+        user.addresses[3].$__fullPath('city'),
+        'addresses.3.city',
+        'subdoc added after a skipped duplicate should use its current array index'
+      );
+      assert.deepStrictEqual(user.modifiedPaths(), ['addresses', 'addresses.3', 'addresses.3.city']);
+      assert.deepStrictEqual(user.getChanges(), { $set: { 'addresses.3.city': 'New York' } });
+
+      await user.save();
+      const fetched = await User.findById(user._id).orFail().lean();
+      assert.deepStrictEqual(
+        fetched.addresses.map(address => address.city),
+        ['Boston', 'Chicago', 'Denver', 'New York', 'Rotterdam']
+      );
+    });
+
+    it('reports validation errors on addToSet() subdocs at their current array index', async function() {
+      // Arrange
+      const { user } = await createTestContext();
+      user.addresses.addToSet(
+        { _id: user.addresses[0]._id, street: '1 Main', city: 'Boston' },
+        { city: 'Amsterdam' }
+      );
+
+      // Act
+      const err = user.validateSync();
+
+      // Assert
+      assert.deepStrictEqual(Object.keys(err.errors), ['addresses.3.street']);
+    });
+
+    async function createTestContext() {
+      const addressSchema = new mongoose.Schema({
+        street: { type: String, required: true },
+        city: String
+      });
+      const userSchema = new mongoose.Schema({
+        name: String,
+        addresses: [addressSchema]
+      });
+      const User = db.model('UserDocumentArrayAddToSetIndex', userSchema);
+      const user = new User({
+        name: 'John',
+        addresses: [
+          { street: '1 Main', city: 'Boston' },
+          { street: '2 Main', city: 'Chicago' },
+          { street: '3 Main', city: 'Denver' }
+        ]
+      });
+      await user.save();
+
+      return { User, user };
+    }
+  });
+
+  describe('document array indexes after removal', function() {
+    it('reindexes subdocs after pull() so subsequent nested changes save correctly', async function() {
+      // Arrange
+      const { User, user } = await createTestContext();
+      user.addresses.pull(user.addresses[0]._id);
+      await user.save();
+      assert.strictEqual(user.isModified(), false, 'sanity: saved doc starts clean');
+
+      // Act
+      user.addresses[0].city = 'New York';
+
+      // Assert
+      assert.strictEqual(
+        user.addresses[0].$__fullPath('city'),
+        'addresses.0.city',
+        'first remaining subdoc should use its current array index'
+      );
+      assert.deepStrictEqual(user.modifiedPaths(), ['addresses', 'addresses.0', 'addresses.0.city']);
+      assert.deepStrictEqual(user.getChanges(), { $set: { 'addresses.0.city': 'New York' } });
+
+      await user.save();
+      const fetched = await User.findById(user._id).orFail().lean();
+      assert.strictEqual(fetched.addresses[0].city, 'New York');
+      assert.strictEqual(fetched.addresses[1].city, 'Denver');
+    });
+
+    it('reindexes subdocs after splice() so subsequent nested changes save correctly', async function() {
+      // Arrange
+      const { User, user } = await createTestContext();
+      user.addresses.splice(0, 1);
+      await user.save();
+      assert.strictEqual(user.isModified(), false, 'sanity: saved doc starts clean');
+
+      // Act
+      user.addresses[0].city = 'New York';
+
+      // Assert
+      assert.strictEqual(
+        user.addresses[0].$__fullPath('city'),
+        'addresses.0.city',
+        'first remaining subdoc should use its current array index'
+      );
+      assert.deepStrictEqual(user.modifiedPaths(), ['addresses', 'addresses.0', 'addresses.0.city']);
+      assert.deepStrictEqual(user.getChanges(), { $set: { 'addresses.0.city': 'New York' } });
+
+      await user.save();
+      const fetched = await User.findById(user._id).orFail().lean();
+      assert.strictEqual(fetched.addresses[0].city, 'New York');
+      assert.strictEqual(fetched.addresses[1].city, 'Denver');
+    });
+
+    it('reindexes subdocs after shift() so subsequent nested changes save correctly', async function() {
+      // Arrange
+      const { User, user } = await createTestContext();
+      user.addresses.shift();
+      await user.save();
+      assert.strictEqual(user.isModified(), false, 'sanity: saved doc starts clean');
+
+      // Act
+      user.addresses[0].city = 'New York';
+
+      // Assert
+      assert.strictEqual(
+        user.addresses[0].$__fullPath('city'),
+        'addresses.0.city',
+        'first remaining subdoc should use its current array index'
+      );
+      assert.deepStrictEqual(user.modifiedPaths(), ['addresses', 'addresses.0', 'addresses.0.city']);
+      assert.deepStrictEqual(user.getChanges(), { $set: { 'addresses.0.city': 'New York' } });
+
+      await user.save();
+      const fetched = await User.findById(user._id).orFail().lean();
+      assert.strictEqual(fetched.addresses[0].city, 'New York');
+      assert.strictEqual(fetched.addresses[1].city, 'Denver');
+    });
+
+    it('reindexes subdocs after $shift() so subsequent nested changes save correctly', async function() {
+      // Arrange
+      const { User, user } = await createTestContext();
+      user.addresses.$shift();
+      await user.save();
+      assert.strictEqual(user.isModified(), false, 'sanity: saved doc starts clean');
+
+      // Act
+      user.addresses[0].city = 'New York';
+
+      // Assert
+      assert.strictEqual(
+        user.addresses[0].$__fullPath('city'),
+        'addresses.0.city',
+        'first remaining subdoc should use its current array index'
+      );
+      assert.deepStrictEqual(user.modifiedPaths(), ['addresses', 'addresses.0', 'addresses.0.city']);
+      assert.deepStrictEqual(user.getChanges(), { $set: { 'addresses.0.city': 'New York' } });
+
+      await user.save();
+      const fetched = await User.findById(user._id).orFail().lean();
+      assert.strictEqual(fetched.addresses[0].city, 'New York');
+      assert.strictEqual(fetched.addresses[1].city, 'Denver');
+    });
+
+    async function createTestContext() {
+      const addressSchema = new mongoose.Schema({
+        street: String,
+        city: String
+      });
+      const userSchema = new mongoose.Schema({
+        name: String,
+        addresses: [addressSchema]
+      });
+      const User = db.model('UserDocumentArrayIndex', userSchema);
+      const user = new User({
+        name: 'John',
+        addresses: [
+          { street: '1 Main', city: 'Boston' },
+          { street: '2 Main', city: 'Chicago' },
+          { street: '3 Main', city: 'Denver' }
+        ]
+      });
+      await user.save();
+
+      return { User, user };
+    }
+  });
+
+  describe('document array indexes after reordering', function() {
+    it('reindexes subdocs after unshift() so subsequent nested changes save correctly', async function() {
+      // Arrange
+      const { User, user } = await createTestContext();
+      user.addresses.unshift({ street: '0 Main', city: 'Amsterdam' });
+      await user.save();
+      assert.strictEqual(user.isModified(), false, 'sanity: saved doc starts clean');
+
+      // Act
+      user.addresses[1].city = 'New York';
+
+      // Assert
+      assert.strictEqual(
+        user.addresses[1].$__fullPath('city'),
+        'addresses.1.city',
+        'shifted subdoc should use its current array index'
+      );
+      assert.deepStrictEqual(user.modifiedPaths(), ['addresses', 'addresses.1', 'addresses.1.city']);
+      assert.deepStrictEqual(user.getChanges(), { $set: { 'addresses.1.city': 'New York' } });
+
+      await user.save();
+      const fetched = await User.findById(user._id).orFail().lean();
+      assert.deepStrictEqual(
+        fetched.addresses.map(address => address.city),
+        ['Amsterdam', 'New York', 'Chicago', 'Denver']
+      );
+    });
+
+    it('reindexes subdocs after positioned push() so subsequent nested changes save correctly', async function() {
+      // Arrange
+      const { User, user } = await createTestContext();
+      user.addresses.push({
+        $each: [
+          { street: '0 Main', city: 'Amsterdam' },
+          { street: '0 Main', city: 'Rotterdam' }
+        ],
+        $position: 0
+      });
+      await user.save();
+      assert.strictEqual(user.isModified(), false, 'sanity: saved doc starts clean');
+
+      // Act
+      user.addresses[1].city = 'New York';
+
+      // Assert
+      assert.strictEqual(
+        user.addresses[0].$__fullPath('city'),
+        'addresses.0.city',
+        'first positioned pushed subdoc should use its current array index'
+      );
+      assert.strictEqual(
+        user.addresses[1].$__fullPath('city'),
+        'addresses.1.city',
+        'second positioned pushed subdoc should use its current array index'
+      );
+      assert.deepStrictEqual(user.modifiedPaths(), ['addresses', 'addresses.1', 'addresses.1.city']);
+      assert.deepStrictEqual(user.getChanges(), { $set: { 'addresses.1.city': 'New York' } });
+
+      await user.save();
+      const fetched = await User.findById(user._id).orFail().lean();
+      assert.deepStrictEqual(
+        fetched.addresses.map(address => address.city),
+        ['Amsterdam', 'New York', 'Boston', 'Chicago', 'Denver']
+      );
+    });
+
+    it('does not restamp existing subdocs after append-only push()', async function() {
+      // Arrange
+      const { user } = await createTestContext();
+      const originalSetIndex = user.addresses[0].$setIndex;
+      let setIndexCalls = 0;
+      user.addresses[0].$setIndex = function(index) {
+        ++setIndexCalls;
+        return originalSetIndex.call(this, index);
+      };
+
+      // Act
+      user.addresses.push({ street: '4 Main', city: 'Austin' });
+
+      // Assert
+      assert.strictEqual(setIndexCalls, 0);
+      assert.strictEqual(
+        user.addresses[3].$__fullPath('city'),
+        'addresses.3.city',
+        'appended subdoc should use its appended array index'
+      );
+      assert.deepStrictEqual(user.getChanges(), {
+        $push: {
+          addresses: {
+            $each: [{ street: '4 Main', city: 'Austin', _id: user.addresses[3]._id }]
+          }
+        },
+        $inc: { __v: 1 }
+      });
+    });
+
+    it('reindexes subdocs after sort() so subsequent nested changes save correctly', async function() {
+      // Arrange
+      const { User, user } = await createTestContext();
+      user.addresses.sort((a, b) => b.city.localeCompare(a.city));
+      await user.save();
+      assert.strictEqual(user.isModified(), false, 'sanity: saved doc starts clean');
+
+      // Act
+      user.addresses[0].city = 'New York';
+
+      // Assert
+      assert.strictEqual(
+        user.addresses[0].$__fullPath('city'),
+        'addresses.0.city',
+        'sorted subdoc should use its current array index'
+      );
+      assert.deepStrictEqual(user.modifiedPaths(), ['addresses', 'addresses.0', 'addresses.0.city']);
+      assert.deepStrictEqual(user.getChanges(), { $set: { 'addresses.0.city': 'New York' } });
+
+      await user.save();
+      const fetched = await User.findById(user._id).orFail().lean();
+      assert.deepStrictEqual(
+        fetched.addresses.map(address => address.city),
+        ['New York', 'Chicago', 'Boston']
+      );
+    });
+
+    it('keeps subdoc indexes correct after reverse() so subsequent nested changes save correctly', async function() {
+      // Arrange
+      const { User, user } = await createTestContext();
+      user.addresses.reverse();
+      await user.save();
+      assert.strictEqual(user.isModified(), false, 'sanity: saved doc starts clean');
+
+      // Act
+      user.addresses[0].city = 'New York';
+
+      // Assert
+      assert.strictEqual(
+        user.addresses[0].$__fullPath('city'),
+        'addresses.0.city',
+        'reversed subdoc should use its current array index'
+      );
+      assert.deepStrictEqual(user.modifiedPaths(), ['addresses', 'addresses.0', 'addresses.0.city']);
+      assert.deepStrictEqual(user.getChanges(), { $set: { 'addresses.0.city': 'New York' } });
+
+      await user.save();
+      const fetched = await User.findById(user._id).orFail().lean();
+      assert.deepStrictEqual(
+        fetched.addresses.map(address => address.city),
+        ['New York', 'Chicago', 'Boston']
+      );
+    });
+
+    it('registers full array atomics after reverse() follows append-only push()', async function() {
+      // Arrange
+      const { user } = await createTestContext();
+      user.addresses.push({ street: '4 Main', city: 'Austin' });
+      assert.deepStrictEqual(Object.keys(user.addresses.$atomics()), ['$push'], 'sanity: append-only push starts as $push');
+
+      // Act
+      const ret = user.addresses.reverse();
+
+      // Assert
+      assert.strictEqual(ret, user.addresses);
+      assert.deepStrictEqual(Object.keys(user.addresses.$atomics()), ['$set']);
+      assert.deepStrictEqual(
+        user.addresses.$atomics().$set.map(address => address.city),
+        ['Austin', 'Denver', 'Chicago', 'Boston']
+      );
+      assert.deepStrictEqual(user.getChanges(), {
+        $set: {
+          addresses: [
+            { street: '4 Main', city: 'Austin', _id: user.addresses[0]._id },
+            { street: '3 Main', city: 'Denver', _id: user.addresses[1]._id },
+            { street: '2 Main', city: 'Chicago', _id: user.addresses[2]._id },
+            { street: '1 Main', city: 'Boston', _id: user.addresses[3]._id }
+          ]
+        },
+        $inc: { __v: 1 }
+      });
+    });
+
+    async function createTestContext() {
+      const addressSchema = new mongoose.Schema({
+        street: String,
+        city: String
+      });
+      const userSchema = new mongoose.Schema({
+        name: String,
+        addresses: [addressSchema]
+      });
+      const User = db.model('UserDocumentArrayReorderIndex', userSchema);
+      const user = new User({
+        name: 'John',
+        addresses: [
+          { street: '1 Main', city: 'Boston' },
+          { street: '2 Main', city: 'Chicago' },
+          { street: '3 Main', city: 'Denver' }
+        ]
+      });
+      await user.save();
+
+      return { User, user };
+    }
+  });
+
+  describe('document array populated paths', function() {
+    it('updates top-level populated() after sort() reorders a document array', async function() {
+      // Arrange
+      const { Trip, locations, trip, getPopulatedLocationIds } = await createTestContext();
+      const fromDb = await Trip.findById(trip._id).orFail().populate('stops.location');
+      assert.deepStrictEqual(
+        getPopulatedLocationIds(fromDb),
+        locations.map(location => location._id.toString())
+      );
+
+      // Act
+      fromDb.stops.sort((left, right) => left.sequence - right.sequence);
+
+      // Assert
+      assert.deepStrictEqual(
+        getPopulatedLocationIds(fromDb),
+        [
+          locations[1]._id.toString(),
+          locations[0]._id.toString(),
+          locations[2]._id.toString()
+        ]
+      );
+    });
+
+    it('updates top-level populated() after reverse() reorders a document array', async function() {
+      // Arrange
+      const { Trip, locations, trip, getPopulatedLocationIds } = await createTestContext();
+      const fromDb = await Trip.findById(trip._id).orFail().populate('stops.location');
+      assert.deepStrictEqual(
+        getPopulatedLocationIds(fromDb),
+        locations.map(location => location._id.toString())
+      );
+
+      // Act
+      fromDb.stops.reverse();
+
+      // Assert
+      assert.deepStrictEqual(
+        getPopulatedLocationIds(fromDb),
+        [
+          locations[2]._id.toString(),
+          locations[1]._id.toString(),
+          locations[0]._id.toString()
+        ]
+      );
+    });
+
+    it('updates top-level populated() after pop() removes the last subdoc', async function() {
+      // Arrange
+      const { Trip, locations, trip, getPopulatedLocationIds } = await createTestContext();
+      const fromDb = await Trip.findById(trip._id).orFail().populate('stops.location');
+      assert.deepStrictEqual(
+        getPopulatedLocationIds(fromDb),
+        locations.map(location => location._id.toString())
+      );
+
+      // Act
+      fromDb.stops.pop();
+
+      // Assert
+      assert.deepStrictEqual(
+        getPopulatedLocationIds(fromDb),
+        [locations[0]._id.toString(), locations[1]._id.toString()]
+      );
+    });
+
+    it('updates top-level populated() after $pop() removes the last subdoc', async function() {
+      // Arrange
+      const { Trip, locations, trip, getPopulatedLocationIds } = await createTestContext();
+      const fromDb = await Trip.findById(trip._id).orFail().populate('stops.location');
+      assert.deepStrictEqual(
+        getPopulatedLocationIds(fromDb),
+        locations.map(location => location._id.toString())
+      );
+
+      // Act
+      fromDb.stops.$pop();
+
+      // Assert
+      assert.deepStrictEqual(
+        getPopulatedLocationIds(fromDb),
+        [locations[0]._id.toString(), locations[1]._id.toString()]
+      );
+    });
+
+    async function createTestContext() {
+      const locationSchema = new Schema({ name: String });
+      const stopSchema = new Schema({
+        location: { type: Schema.Types.ObjectId, ref: 'Location' },
+        sequence: Number
+      });
+      const tripSchema = new Schema({
+        name: String,
+        stops: [stopSchema]
+      });
+      const Location = db.model('Location', locationSchema);
+      const Trip = db.model('Trip', tripSchema);
+      const locations = await Location.create([
+        { name: 'Boston' },
+        { name: 'Chicago' },
+        { name: 'Denver' }
+      ]);
+      const trip = await Trip.create({
+        name: 'Route planning',
+        stops: [
+          { location: locations[0]._id, sequence: 2 },
+          { location: locations[1]._id, sequence: 1 },
+          { location: locations[2]._id, sequence: 3 }
+        ]
+      });
+
+      return { Trip, locations, trip, getPopulatedLocationIds };
+    }
+
+    function getPopulatedLocationIds(trip) {
+      return trip.populated('stops.location').map(id => id.toString());
+    }
+  });
+
+  describe('overwriting a document array (gh-16673)', function() {
+    let Test;
+
+    beforeEach(function() {
+      Test = db.model('Test', new Schema({ items: [{ name: String, qty: Number }] }));
+    });
+
+    it('takes linear time in the array length', function() {
+      const arraySize = 10000;
+      const rawItems = [];
+      for (let i = 0; i < arraySize; ++i) {
+        rawItems.push({ _id: new mongoose.Types.ObjectId(), name: 'n' + i, qty: i });
+      }
+      const rawDoc = { _id: new mongoose.Types.ObjectId(), items: rawItems };
+
+      const cases = {
+        'plain objects with string _ids': rawItems.map(item => ({ _id: item._id.toString(), name: item.name, qty: item.qty + 1 })),
+        'plain objects with same _ids and different data': rawItems.map(item => ({ _id: item._id, name: item.name, qty: item.qty + 1 })),
+        'plain objects with same _ids and same data': rawItems.map(item => ({ _id: item._id, name: item.name, qty: item.qty }))
+      };
+      for (const [name, items] of Object.entries(cases)) {
+        const doc = Test.hydrate(rawDoc);
+
+        const start = Date.now();
+        doc.items = items;
+        const elapsed = Date.now() - start;
+
+        assert.strictEqual(doc.items.length, arraySize);
+        assert.strictEqual(doc.items[arraySize - 1].qty, items[arraySize - 1].qty);
+        assert.ok(elapsed < 1000, `${name}: setting ${arraySize} subdocs took ${elapsed}ms`);
+      }
+    });
+
+    it('keeps existing subdocs when setting the array to the same data', function() {
+      const doc = Test.hydrate({
+        _id: new mongoose.Types.ObjectId(),
+        items: [
+          { _id: new mongoose.Types.ObjectId(), name: 'a', qty: 1 },
+          { _id: new mongoose.Types.ObjectId(), name: 'b', qty: 2 },
+          { _id: new mongoose.Types.ObjectId(), name: 'c', qty: 3 }
+        ]
+      });
+      const [a, b, c] = doc.items;
+
+      doc.items = doc.toObject().items;
+
+      assert.strictEqual(doc.items[0], a);
+      assert.strictEqual(doc.items[1], b);
+      assert.strictEqual(doc.items[2], c);
+      assert.deepStrictEqual(doc.modifiedPaths(), []);
+      assert.deepStrictEqual(doc.$getChanges(), {});
+
+      assert.strictEqual(a.parentArray(), doc.items);
+      a.deleteOne();
+      assert.deepStrictEqual(doc.items.map(item => item.name), ['b', 'c']);
+      assert.deepStrictEqual(doc.$getChanges(), {
+        $pull: { items: { _id: { $in: [a._id] } } },
+        $inc: { __v: 1 }
+      });
+    });
+
+    it('moves unchanged subdocs at the same index to the new array when some elements\' data changed', function() {
+      const doc = Test.hydrate({
+        _id: new mongoose.Types.ObjectId(),
+        items: [
+          { _id: new mongoose.Types.ObjectId(), name: 'a', qty: 1 },
+          { _id: new mongoose.Types.ObjectId(), name: 'b', qty: 2 },
+          { _id: new mongoose.Types.ObjectId(), name: 'c', qty: 3 }
+        ]
+      });
+      const [a, b, c] = doc.items;
+
+      const items = doc.toObject().items;
+      items[1].qty = 20;
+      delete items[2].name;
+      doc.items = items;
+
+      assert.strictEqual(doc.items[0], a);
+      assert.strictEqual(a.parentArray(), doc.items);
+      assert.notStrictEqual(doc.items[1], b);
+      assert.strictEqual(doc.items[1].qty, 20);
+      // Overwriting shouldn't keep fields from the old subdoc, see gh-5523
+      assert.notStrictEqual(doc.items[2], c);
+      assert.strictEqual(doc.items[2].name, undefined);
+      assert.strictEqual(doc.items[2].qty, 3);
+    });
+
+    it('does not reuse subdocs that moved to a different index', async function() {
+      const doc = await Test.create({ items: [{ name: 'a', qty: 1 }, { name: 'b', qty: 2 }] });
+
+      doc.items = [{ name: 'z', qty: 0 }, ...doc.toObject().items];
+      await doc.save();
+      doc.items[1].qty = 100;
+      await doc.save();
+
+      const fromDb = await Test.findById(doc._id).lean().orFail();
+      assert.deepStrictEqual(fromDb.items.map(item => item.qty), [0, 100, 2]);
+    });
+
+    it('leaves existing subdocs in the existing array if casting a later element fails', function() {
+      const Test1 = db.model('Test1', new Schema({
+        items: [new Schema({ name: String }, { strict: 'throw' })]
+      }));
+      const doc = Test1.hydrate({
+        _id: new mongoose.Types.ObjectId(),
+        items: [{ _id: new mongoose.Types.ObjectId(), name: 'a' }]
+      });
+      const prevItems = doc.items;
+      const [a] = doc.items;
+
+      doc.items = [{ _id: a._id, name: 'a' }, { notInSchema: 1 }];
+
+      assert.strictEqual(doc.items, prevItems);
+      assert.strictEqual(a.parentArray(), prevItems);
+    });
   });
 });

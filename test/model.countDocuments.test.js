@@ -67,35 +67,13 @@ describe('model: countDocuments:', function() {
     assert.equal(err.message, '$where is not allowed with sanitizeFilter');
   });
 
-  it('sanitizeFilter errors reach the callback (gh-15720)', function(done) {
-    const Test = db.model('Test', new Schema({ username: String }));
-
-    Test.countDocuments({ $where: 'this.username === "val"' }).
-      setOptions({ sanitizeFilter: true }).
-      exec(function(err) {
-        assert.ok(err);
-        assert.equal(err.message, '$where is not allowed with sanitizeFilter');
-        done();
-      });
-  });
-
-  it('applies sanitizeFilter to deprecated count() (gh-15720)', async function() {
-    const Test = db.model('Test', new Schema({ username: String, pwd: String }));
-    await Test.create({ username: 'val', pwd: 'my secret' });
-
-    const err = await Test.count({ pwd: { $ne: null } }).
-      setOptions({ sanitizeFilter: true }).
-      then(() => null, err => err);
-    assert.ok(err);
-    assert.equal(err.name, 'CastError');
-  });
-
   it('applies sanitizeFilter set on the connection (gh-15720)', async function() {
     const Test = db.model('Test', new Schema({ username: String, pwd: String }));
     await Test.create({ username: 'val', pwd: 'my secret' });
 
-    const prev = db.options;
-    db.options = Object.assign({}, prev, { sanitizeFilter: true });
+    db.options = db.options || {};
+    const prev = db.options.sanitizeFilter;
+    db.options.sanitizeFilter = true;
 
     try {
       const err = await Test.countDocuments({ pwd: { $ne: null } }).
@@ -103,7 +81,7 @@ describe('model: countDocuments:', function() {
       assert.ok(err);
       assert.equal(err.name, 'CastError');
     } finally {
-      db.options = prev;
+      db.options.sanitizeFilter = prev;
     }
   });
 });

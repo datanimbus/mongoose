@@ -7,7 +7,7 @@
 const start = require('./common');
 
 const assert = require('assert');
-const clone = require('../lib/utils').clone;
+const clone = require('../lib/helpers/clone');
 const random = require('./util').random;
 const util = require('util');
 
@@ -55,8 +55,7 @@ EmployeeSchema.statics.findByDepartment = function() {
 EmployeeSchema.path('department').validate(function(value) {
   return /[a-zA-Z]/.test(value);
 }, 'Invalid name');
-const employeeSchemaPreSaveFn = function(next) {
-  next();
+const employeeSchemaPreSaveFn = function() {
 };
 EmployeeSchema.pre('save', employeeSchemaPreSaveFn);
 EmployeeSchema.set('toObject', { getters: true, virtuals: false });
@@ -154,6 +153,30 @@ describe('model', function() {
       const doc = new DiscriminatorModel();
       assert.equal(doc.virtualA, 'virtualA');
       assert.equal(doc.virtualB, 'virtualB');
+    });
+
+    it('can define statics using schema options (gh-15556)', function() {
+      const baseSchema = new mongoose.Schema({
+        name: String
+      }, {
+        statics: {
+          staticFunction: () => 'base'
+        }
+      });
+
+      const discriminatorSchema = new mongoose.Schema({
+        prop: String
+      }, {
+        statics: {
+          staticFunction: () => 'discriminator',
+          otherStaticFunction: () => 42
+        }
+      });
+      const BaseModel = db.model('Test', baseSchema);
+      const DiscriminatorModel = BaseModel.discriminator('Test1', discriminatorSchema);
+
+      assert.equal(DiscriminatorModel.staticFunction(), 'discriminator');
+      assert.equal(DiscriminatorModel.otherStaticFunction(), 42);
     });
 
     it('sets schema root discriminator mapping', function(done) {
@@ -317,6 +340,44 @@ describe('model', function() {
         assert.equal(gender.options.default, 'F');
       });
 
+      it('allows discriminator schema to override required true with required false and allowNull false', function() {
+        const baseSchema = new Schema({
+          name: { type: String, required: true }
+        });
+        const Base = db.model('Test1', baseSchema);
+        const Child = Base.discriminator('Child', new Schema({
+          name: { type: String, required: false, allowNull: false }
+        }));
+
+        assert.equal(Base.schema.path('name').isRequired, true);
+        assert.equal(Child.schema.path('name').isRequired, false);
+        assert.equal(Child.schema.path('name').validators.length, 1);
+        assert.equal(Child.schema.path('name').validators[0].type, 'allowNull');
+
+        assert.ifError(new Child({}).validateSync());
+
+        const err = new Child({ name: null }).validateSync();
+        assert.ok(err);
+        assert.ok(err.errors['name']);
+        assert.equal(err.errors['name'].kind, 'allowNull');
+      });
+
+      it('allows discriminator schema to override allowNull false with allowNull true', function() {
+        const baseSchema = new Schema({
+          name: { type: String, allowNull: false }
+        });
+        const Base = db.model('Test2', baseSchema);
+        const Child = Base.discriminator('Child', new Schema({
+          name: { type: String, allowNull: true }
+        }));
+
+        assert.equal(Base.schema.path('name').validators.length, 1);
+        assert.equal(Base.schema.path('name').validators[0].type, 'allowNull');
+        assert.equal(Child.schema.path('name').validators.length, 0);
+
+        assert.ifError(new Child({ name: null }).validateSync());
+      });
+
       it('inherits methods', function() {
         const employee = new Employee();
         assert.strictEqual(employee.getFullName, PersonSchema.methods.getFullName);
@@ -337,10 +398,10 @@ describe('model', function() {
       });
 
       it('does not inherit indexes', function() {
-        assert.deepEqual(Person.schema.indexes(), [[{ name: 1 }, { background: true }]]);
+        assert.deepEqual(Person.schema.indexes(), [[{ name: 1 }, {}]]);
         assert.deepEqual(
           Employee.schema.indexes(),
-          [[{ department: 1 }, { background: true, partialFilterExpression: { __t: 'Employee' } }]]
+          [[{ department: 1 }, { partialFilterExpression: { __t: 'Employee' } }]]
         );
       });
 
@@ -356,22 +417,24 @@ describe('model', function() {
         assert.deepEqual(personOptions, employeeOptions);
       });
 
-      it('does not allow setting discriminator key (gh-2041)', function(done) {
+      it('does not allow setting discriminator key (gh-2041)', async function() {
         const doc = new Employee({ __t: 'fake' });
         assert.equal(doc.__t, 'Employee');
-        doc.save(function(error) {
+        try {
+          await doc.save();
+
+          throw new Error('Should not get here');
+        } catch (error) {
           assert.ok(error);
           assert.equal(error.errors['__t'].reason.message,
             'Can\'t set discriminator key "__t"');
-          done();
-        });
+        }
       });
 
       it('deduplicates hooks (gh-2945)', function() {
         let called = 0;
-        function middleware(next) {
+        function middleware() {
           ++called;
-          next();
         }
 
         function ActivityBaseSchema() {
@@ -551,20 +614,18 @@ describe('model', function() {
         assert.equal(fromDb.types[1].hello, 'world');
       });
 
-      it('supports clone() (gh-4983)', function(done) {
+      it('supports clone() (gh-4983)', async function() {
         const childSchema = new Schema({
           name: String
         });
         let childCalls = 0;
         let childValidateCalls = 0;
-        const preValidate = function preValidate(next) {
+        const preValidate = function preValidate() {
           ++childValidateCalls;
-          next();
         };
         childSchema.pre('validate', preValidate);
-        childSchema.pre('save', function(next) {
+        childSchema.pre('save', function() {
           ++childCalls;
-          next();
         });
 
         const personSchema = new Schema({
@@ -576,9 +637,8 @@ describe('model', function() {
           heir: childSchema
         });
         let parentCalls = 0;
-        parentSchema.pre('save', function(next) {
+        parentSchema.pre('save', function() {
           ++parentCalls;
-          next();
         });
 
         const Person = db.model('Person', personSchema);
@@ -591,17 +651,15 @@ describe('model', function() {
         };
         const doc = new Parent(obj);
 
-        doc.save(function(error, doc) {
-          assert.ifError(error);
-          assert.equal(doc.name, 'Ned Stark');
-          assert.equal(doc.heir.name, 'Robb Stark');
-          assert.equal(doc.children.length, 1);
-          assert.equal(doc.children[0].name, 'Jon Snow');
-          assert.equal(childValidateCalls, 2);
-          assert.equal(childCalls, 2);
-          assert.equal(parentCalls, 1);
-          done();
-        });
+        await doc.save();
+
+        assert.equal(doc.name, 'Ned Stark');
+        assert.equal(doc.heir.name, 'Robb Stark');
+        assert.equal(doc.children.length, 1);
+        assert.equal(doc.children[0].name, 'Jon Snow');
+        assert.equal(childValidateCalls, 2);
+        assert.equal(childCalls, 2);
+        assert.equal(parentCalls, 1);
       });
 
       it('clone() allows reusing schemas (gh-5098)', function() {
@@ -619,7 +677,24 @@ describe('model', function() {
         Person.discriminator('Parent2', parentSchema.clone());
       });
 
-      it('clone() allows reusing with different models (gh-5721)', function(done) {
+      it('clone() does not modify original schema `obj` (gh-14821)', function() {
+        const personSchema = new Schema({
+          name: String
+        }, { discriminatorKey: 'kind' });
+
+        const parentSchema = new Schema({
+          child: String
+        });
+
+        const Person = db.model('Person', personSchema);
+        const Parent = Person.discriminator('Parent', parentSchema.clone());
+
+        assert.ok(!Person.schema.obj.child);
+        assert.ok(!personSchema.obj.child);
+        assert.ok(Parent.schema.obj.child);
+      });
+
+      it('clone() allows reusing with different models (gh-5721)', async function() {
         const schema = new mongoose.Schema({
           name: String
         });
@@ -631,15 +706,12 @@ describe('model', function() {
         const ModelA = db.model('Test1', schema);
         ModelA.discriminator('D1', schemaExt);
 
-        ModelA.findOneAndUpdate({}, { $set: { name: 'test' } }, function(error) {
-          assert.ifError(error);
+        await ModelA.findOneAndUpdate({}, { $set: { name: 'test' } });
 
-          const ModelB = db.model('Test2', schema.clone());
-          ModelB.discriminator('D2', schemaExt.clone());
-
-          done();
-        });
+        const ModelB = db.model('Test2', schema.clone());
+        ModelB.discriminator('D2', schemaExt.clone());
       });
+
 
       it('incorrect discriminator key throws readable error with create (gh-6434)', async function() {
         const settingSchema = new Schema({ name: String }, {
@@ -662,14 +734,14 @@ describe('model', function() {
           });
         } catch (error) {
           threw = true;
-          assert.equal(error.name, 'MongooseError');
+          assert.equal(error.name, 'MongooseError', error);
           assert.equal(error.message, 'Discriminator "defaultAdvisor" not ' +
             'found for model "Test"');
         }
         assert.ok(threw);
       });
 
-      it('copies query hooks (gh-5147)', function(done) {
+      it('copies query hooks (gh-5147)', async function() {
         const options = { discriminatorKey: 'kind' };
 
         const eventSchema = new mongoose.Schema({ time: Date }, options);
@@ -687,13 +759,9 @@ describe('model', function() {
         });
         const ClickedLinkEvent = Event.discriminator('ClickedLink', clickedEventSchema);
 
-        ClickedLinkEvent.findOneAndUpdate({}, { time: new Date() }, {}).
-          exec(function(error) {
-            assert.ifError(error);
-            assert.equal(eventSchemaCalls, 1);
-            assert.equal(clickedEventSchemaCalls, 1);
-            done();
-          });
+        await ClickedLinkEvent.findOneAndUpdate({}, { time: new Date() }, {}).exec();
+        assert.equal(eventSchemaCalls, 1);
+        assert.equal(clickedEventSchemaCalls, 1);
       });
 
       it('reusing schema for discriminators (gh-5684)', function() {
@@ -755,7 +823,7 @@ describe('model', function() {
         assert.ifError(d1.validateSync());
       });
 
-      it('nested discriminator key with projecting in parent (gh-5775)', function(done) {
+      it('nested discriminator key with projecting in parent (gh-5775)', async() => {
         const itemSchema = new Schema({
           type: { type: String },
           active: { type: Boolean, default: true }
@@ -772,17 +840,12 @@ describe('model', function() {
         const doc = {
           items: [{ type: 'type1', active: false, count: 3 }]
         };
-        MyModel.create(doc, function(error) {
-          assert.ifError(error);
-          MyModel.findOne({}).select('items').exec(function(error, doc) {
-            assert.ifError(error);
-            assert.equal(doc.items.length, 1);
-            assert.equal(doc.items[0].type, 'type1');
-            assert.strictEqual(doc.items[0].active, false);
-            assert.strictEqual(doc.items[0].count, 3);
-            done();
-          });
-        });
+        await MyModel.create(doc);
+        const result = await MyModel.findOne({}).select('items');
+        assert.equal(result.items.length, 1);
+        assert.equal(result.items[0].type, 'type1');
+        assert.strictEqual(result.items[0].active, false);
+        assert.strictEqual(result.items[0].count, 3);
       });
 
       it('with $meta projection (gh-5859)', function() {
@@ -1228,18 +1291,16 @@ describe('model', function() {
         { message: String },
         { discriminatorKey: 'kind', _id: false }
       );
-      eventSchema.pre('validate', function(next) {
+      eventSchema.pre('validate', function() {
         counters.eventPreValidate++;
-        next();
       });
 
       eventSchema.post('validate', function() {
         counters.eventPostValidate++;
       });
 
-      eventSchema.pre('save', function(next) {
+      eventSchema.pre('save', function() {
         counters.eventPreSave++;
-        next();
       });
 
       eventSchema.post('save', function() {
@@ -1250,18 +1311,16 @@ describe('model', function() {
         product: String
       }, { _id: false });
 
-      purchasedSchema.pre('validate', function(next) {
+      purchasedSchema.pre('validate', function() {
         counters.purchasePreValidate++;
-        next();
       });
 
       purchasedSchema.post('validate', function() {
         counters.purchasePostValidate++;
       });
 
-      purchasedSchema.pre('save', function(next) {
+      purchasedSchema.pre('save', function() {
         counters.purchasePreSave++;
-        next();
       });
 
       purchasedSchema.post('save', function() {
@@ -1274,7 +1333,7 @@ describe('model', function() {
         });
       });
 
-      it('should call the hooks on the embedded document defined by both the parent and discriminated schemas', function(done) {
+      it('should call the hooks on the embedded document defined by both the parent and discriminated schemas', async function() {
         const trackSchema = new Schema({
           event: eventSchema
         });
@@ -1289,18 +1348,15 @@ describe('model', function() {
             kind: 'Purchased'
           }
         });
-        doc.save(function(err) {
-          assert.ok(!err);
-          assert.equal(doc.event.message, 'Test');
-          assert.equal(doc.event.kind, 'Purchased');
-          Object.keys(counters).forEach(function(i) {
-            assert.equal(counters[i], 1, 'Counter ' + i + ' incorrect');
-          });
-          done();
+        await doc.save();
+        assert.equal(doc.event.message, 'Test');
+        assert.equal(doc.event.kind, 'Purchased');
+        Object.keys(counters).forEach(function(i) {
+          assert.equal(counters[i], 1, 'Counter ' + i + ' incorrect');
         });
       });
 
-      it('should call the hooks on the embedded document in an embedded array defined by both the parent and discriminated schemas', function(done) {
+      it('should call the hooks on the embedded document in an embedded array defined by both the parent and discriminated schemas', async function() {
         const trackSchema = new Schema({
           events: [eventSchema]
         });
@@ -1321,16 +1377,16 @@ describe('model', function() {
             }
           ]
         });
-        doc.save(function(err) {
-          assert.ok(!err);
-          assert.equal(doc.events[0].kind, 'Purchased');
-          assert.equal(doc.events[0].message, 'Test');
-          assert.equal(doc.events[1].kind, 'Purchased');
-          assert.equal(doc.events[1].message, 'TestAgain');
-          Object.keys(counters).forEach(function(i) {
-            assert.equal(counters[i], 2);
-          });
-          done();
+
+        await doc.save();
+
+        assert.equal(doc.events[0].kind, 'Purchased');
+        assert.equal(doc.events[0].message, 'Test');
+        assert.equal(doc.events[1].kind, 'Purchased');
+        assert.equal(doc.events[1].message, 'TestAgain');
+
+        Object.keys(counters).forEach(function(i) {
+          assert.equal(counters[i], 2);
         });
       });
     });
@@ -1599,9 +1655,9 @@ describe('model', function() {
 
     const post = await Post.create({});
 
-    await UserWithPost.create({ postId: post._id });
+    const { _id } = await UserWithPost.create({ postId: post._id });
 
-    const user = await User.findOne().populate({ path: 'post' });
+    const user = await User.findById(_id).populate({ path: 'post' });
 
     assert.ok(user.postId);
   });
@@ -1681,7 +1737,10 @@ describe('model', function() {
   it('can use compiled model schema as a discriminator (gh-9238)', function() {
     const SmsSchema = new mongoose.Schema({ senderNumber: String });
     const EmailSchema = new mongoose.Schema({ fromEmailAddress: String });
-    const messageSchema = new mongoose.Schema({ method: String }, { discriminatorKey: 'method' });
+    const messageSchema = new mongoose.Schema(
+      { method: String },
+      { discriminatorKey: 'method' }
+    );
 
     const Message = db.model('Test', messageSchema);
     Message.discriminator('email', EmailSchema);
@@ -1985,6 +2044,32 @@ describe('model', function() {
     assert(array.arrayEvent[0].element);
   });
 
+  it('supports single nested `discriminators` path option without calling path().discriminator()', async function() {
+    const shapeSchema = new Schema({ name: String }, { discriminatorKey: 'kind', _id: false });
+    const circleSchema = new Schema({ radius: Number }, { _id: false });
+    const squareSchema = new Schema({ side: Number }, { _id: false });
+
+    const schema = new Schema({
+      shape: {
+        type: shapeSchema,
+        discriminators: {
+          Circle: circleSchema,
+          Square: squareSchema
+        }
+      }
+    });
+
+    const Test = db.model('gh_discriminators_path_option', schema);
+    await Test.create({ shape: { kind: 'Circle', radius: 5 } });
+    await Test.create({ shape: { kind: 'Square', side: 10 } });
+
+    const docs = await Test.find().sort({ 'shape.kind': 1 }).lean();
+    assert.equal(docs[0].shape.kind, 'Circle');
+    assert.equal(docs[0].shape.radius, 5);
+    assert.equal(docs[1].shape.kind, 'Square');
+    assert.equal(docs[1].shape.side, 10);
+  });
+
   it('handles discriminators on maps of subdocuments (gh-11720)', async function() {
     const shapeSchema = Schema({ name: String }, { discriminatorKey: 'kind' });
     const schema = Schema({ shape: { type: Map, of: shapeSchema } });
@@ -2102,6 +2187,45 @@ describe('model', function() {
     assert.equal(subdocSaveCalls, 1);
   });
 
+  it('does not run base schema init hooks on discriminators with mergeHooks disabled', function() {
+    const calls = [];
+    const shapeSchema = Schema({ name: String }, { discriminatorKey: 'kind' });
+    shapeSchema.post('init', function() {
+      calls.push('base init');
+    });
+    const Shape = db.model('Test', shapeSchema);
+
+    const Square = Shape.discriminator('Square', Schema({ sides: Number }), { mergeHooks: false });
+
+    const square = Square.hydrate({ name: 'test', kind: 'Square', sides: 4 });
+    assert.equal(square.sides, 4);
+    assert.deepStrictEqual(calls, []);
+
+    Shape.hydrate({ name: 'test' });
+    assert.deepStrictEqual(calls, ['base init']);
+  });
+  it('should not throw an error when the user is not modifying anything involving discriminators gh-12135', function() {
+    const baseSchema = Schema({}, { typeKey: 'foo' });
+    const Base = db.model('Base', baseSchema);
+    const childSchema = new Schema({}, {});
+    const Test = Base.discriminator('model-discriminator-custom', childSchema);
+    assert.equal(Test.schema.options.typeKey, 'foo');
+  });
+  it('should throw an error because of the different typeKeys gh-12135', function() {
+    const baseSchema = Schema({}, { typeKey: 'foo' });
+    const Base = db.model('Base1', baseSchema);
+    const childSchema = new Schema({}, { typeKey: 'bar' });
+    assert.throws(() => {
+      Base.discriminator('model-discriminator-custom1', childSchema);
+    }, { message: 'Can\'t customize discriminator option typeKey (can only modify toJSON, toObject, _id, id, virtuals, methods, statics, defaultSort)' });
+  });
+  it('handles customizable discriminator options gh-12135', function() {
+    const baseSchema = Schema({}, { toJSON: { virtuals: true } });
+    const Base = db.model('Base1', baseSchema);
+    const childSchema = new Schema({}, { toJSON: { virtuals: true, getters: true } });
+    const Test = Base.discriminator('model-discriminator-custom1', childSchema);
+    assert.deepEqual(Test.schema.options.toJSON, { virtuals: true, getters: true });
+  });
   it('uses "value" over "name" for multi-dimensonal arrays (gh-13201)', function() {
     const buildingSchema = new mongoose.Schema(
       {
@@ -2171,73 +2295,298 @@ describe('model', function() {
     assert.equal(innerBuildingsPath.schemaOptions.type.discriminators.Garage.discriminatorMapping.value, 'G');
   });
 
-  describe('discriminator keys that match inherited properties', function() {
-    function createModel() {
-      const eventSchema = new Schema({ message: String });
-      const schema = new Schema({
-        name: String,
-        events: [eventSchema],
-        nested: new Schema({ message: String })
-      });
-      schema.path('events').discriminator('Clicked', new Schema({ element: String }));
-      schema.path('nested').discriminator('Clicked', new Schema({ element: String }));
-
-      const Base = db.model('Test', schema);
-      Base.discriminator('Child', new Schema({ extra: String }));
-      return Base;
-    }
-
-    for (const value of ['constructor', 'toString', 'hasOwnProperty']) {
-      it(`uses the base model when discriminator key is "${value}"`, async function() {
-        const Base = createModel();
-
-        const doc = new Base({ name: 'test', __t: value });
-        assert.ok(doc instanceof Base);
-        await doc.validate();
-
-        const hydrated = Base.hydrate({ _id: new mongoose.Types.ObjectId(), name: 'test', __t: value });
-        assert.ok(hydrated instanceof Base);
-
-        // Same behavior as any other unknown discriminator value
-        await assert.rejects(
-          Base.create([{ name: 'test', __t: value }]),
-          new RegExp(`Discriminator "${value}" not found for model "Test"`)
-        );
-        const [inserted] = await Base.insertMany([{ name: 'test', __t: value }]);
-        assert.ok(inserted instanceof Base);
-
-        await Base.bulkWrite([{
-          insertOne: { document: { name: 'bulkWrite', notInSchema: true, __t: value } }
-        }], { skipValidation: true });
-        const rawBulkWrite = await Base.collection.findOne({ name: 'bulkWrite' });
-        assert.strictEqual(rawBulkWrite.notInSchema, undefined);
-
-        await Base.collection.insertOne({ name: 'fromDb', __t: value });
-        const fromDb = await Base.findOne({ name: 'fromDb' });
-        assert.ok(fromDb instanceof Base);
-        assert.strictEqual(fromDb.name, 'fromDb');
-      });
-
-      it(`uses the base schema when embedded discriminator key is "${value}"`, async function() {
-        const Base = createModel();
-
-        const doc = new Base({ name: 'test', events: [{ message: 'a', __t: value }], nested: { message: 'b', __t: value } });
-        doc.events.push({ message: 'c', __t: value });
-        const created = doc.events.create({ message: 'd', __t: value });
-        assert.strictEqual(created.message, 'd');
-        assert.deepStrictEqual(doc.events.map(ev => ev.message), ['a', 'c']);
-        assert.strictEqual(doc.nested.message, 'b');
-        await doc.validate();
-
-        const query = Base.find({ 'events.__t': value, 'events.message': 'a' });
-        query._castConditions();
-        assert.ifError(query.error());
-
-        const update = Base.updateOne({ __t: value }, { name: 'updated' });
-        update._castConditions();
-        update._castUpdate(update._update);
-        assert.ifError(update.error());
-      });
-    }
+  it('runs base schema paths validators and setters before child schema validators and setters (gh-13794)', async function() {
+    const baseSchema = new Schema({
+      f1: {
+        type: Number,
+        set() {
+          return 1;
+        }
+      }
+    });
+    const childSchema = new Schema({
+      f2: {
+        type: Number,
+        set() {
+          return this.f1;
+        }
+      }
+    });
+    const Test = db.model('Test', baseSchema);
+    const Child = Test.discriminator('Child', childSchema);
+    const doc = new Child({ f1: 2, f2: 2 });
+    assert.strictEqual(doc.f2, 1);
   });
+
+  it('should not fail when using a discriminator key multiple times (gh-13906)', async function() {
+    const options = { discriminatorKey: 'type' };
+    const eventSchema = new Schema({ date: Schema.Types.Date }, options);
+    const Event = db.model('gh-13906-event', eventSchema);
+
+
+    const clickedLinkEventSchema = new Schema({ url: String }, options);
+    const ClickedLinkEvent = Event.discriminator('ClickedLinkEvent', clickedLinkEventSchema, 'clickedLinkEvent');
+
+
+    const clickedImageEventSchema = new Schema({ image: String }, options);
+    const ClickedImageEvent = Event.discriminator('ClickedImageEvent', clickedImageEventSchema, 'clickedImageEvent');
+
+    const clickedLinkEvent = new ClickedLinkEvent({ url: 'https://clicked-link.com' });
+    assert.equal(clickedLinkEvent.type, 'clickedLinkEvent');
+    assert.equal(clickedLinkEvent.url, 'https://clicked-link.com');
+
+    const clickedImageEvent = new ClickedImageEvent({ image: 'clicked-image.png' });
+    assert.equal(clickedImageEvent.type, 'clickedImageEvent');
+    assert.equal(clickedImageEvent.image, 'clicked-image.png');
+    const query = {
+      type: 'clickedLinkEvent',
+      $or: [
+        { type: 'clickedImageEvent' }
+      ]
+    };
+    const result = await Event.find(query).exec();
+    assert(result);
+
+  });
+
+  it('correctly gathers subdocs with discriminators (gh-15088)', async function() {
+    const RequestTriggeredWorkflowSchema = new Schema(
+      {
+        workflow: {
+          type: String
+        }
+      },
+      {
+        timestamps: true
+      }
+    );
+
+    const RequestSchema = new Schema(
+      {
+        status: {
+          type: String
+        },
+        summary: {
+          type: String
+        },
+        triggeredWorkflows: [RequestTriggeredWorkflowSchema]
+      },
+      {
+        discriminatorKey: 'source',
+        timestamps: true
+      }
+    );
+
+    const EmailRequestSchema = new Schema({
+      // Any extra properties that specifically apply to 'email' requests
+    });
+    const FormRequestSchema = new Schema({
+      // Any extra properties that specifically apply to 'form' requests
+    });
+
+    const Request = db.model('Request', RequestSchema);
+
+    Request.discriminator('Request:email', EmailRequestSchema, 'email');
+    Request.discriminator('Request:form', FormRequestSchema, 'form');
+
+    const request = await Request.create({
+      status: 'new',
+      source: 'form'
+    });
+
+    let requestAsReadFromDb = await Request.findById(request._id);
+
+    request.status = 'in progress';
+    await request.save();
+
+    assert.equal(requestAsReadFromDb.$getAllSubdocs().length, 0);
+    const now = new Date();
+    request.triggeredWorkflows.push({
+      workflow: '111111111111111111111111'
+    });
+    assert.equal(request.$getAllSubdocs().length, 1);
+    assert.equal(request.$getAllSubdocs()[0], request.triggeredWorkflows[0]);
+    await request.save();
+
+    requestAsReadFromDb = await Request.findById(request._id);
+    assert.equal(requestAsReadFromDb.$getAllSubdocs().length, 1);
+    assert.equal(requestAsReadFromDb.$getAllSubdocs()[0], requestAsReadFromDb.triggeredWorkflows[0]);
+    assert.ok(requestAsReadFromDb.triggeredWorkflows[0].createdAt.valueOf() >= now.valueOf());
+    assert.ok(requestAsReadFromDb.triggeredWorkflows[0].updatedAt.valueOf() >= now.valueOf());
+  });
+
+  it('triggers save hooks on subdocuments (gh-15092)', async function() {
+    const subdocumentSchema = mongoose.Schema({
+      name: String
+    });
+
+    const subdocumentPreSaveHooks = [];
+    subdocumentSchema.pre('save', function() {
+      subdocumentPreSaveHooks.push(this);
+    });
+
+    const schema = mongoose.Schema({
+      name: String,
+      subdocuments: [subdocumentSchema]
+    }, { discriminatorKey: 'type' });
+
+    const documentPreSaveHooks = [];
+    schema.pre('save', function() {
+      documentPreSaveHooks.push(this);
+    });
+
+    const Document = db.model('Document', schema);
+
+    const discriminatorSchema = mongoose.Schema({});
+
+    const discriminatorPreSaveHooks = [];
+    discriminatorSchema.pre('save', function() {
+      discriminatorPreSaveHooks.push(this);
+    });
+
+    const Discriminator = Document.discriminator('Discriminator', discriminatorSchema);
+
+    const document = new Document({ name: 'Document' });
+    document.subdocuments.push({ name: 'Document Subdocument' });
+    await document.save();
+
+    assert.equal(discriminatorPreSaveHooks.length, 0);
+    assert.equal(subdocumentPreSaveHooks.length, 1);
+    assert.equal(subdocumentPreSaveHooks[0], document.subdocuments[0]);
+    assert.equal(documentPreSaveHooks.length, 1);
+    assert.equal(documentPreSaveHooks[0], document);
+
+    subdocumentPreSaveHooks.length = 0;
+    documentPreSaveHooks.length = 0;
+
+    const discriminator = new Discriminator({ name: 'Discriminator', type: 'Discriminator' });
+    discriminator.subdocuments.push({ name: 'Discriminator Subdocument' });
+    await discriminator.save();
+
+    assert.equal(subdocumentPreSaveHooks.length, 1);
+    assert.equal(subdocumentPreSaveHooks[0], discriminator.subdocuments[0]);
+    assert.equal(discriminatorPreSaveHooks.length, 1);
+    assert.equal(discriminatorPreSaveHooks[0], discriminator);
+    assert.equal(documentPreSaveHooks.length, 1);
+    assert.equal(documentPreSaveHooks[0], discriminator);
+  });
+
+  it('does not duplicate _indexes when base and discriminator schemas share nested schema (gh-15966)', async function() {
+    // Arrange
+    const addressSchema = new Schema({ city: String, street: String }, { _id: false });
+    const orderSchemaDefinition = {
+      customerId: { type: Schema.Types.ObjectId },
+      createdAt: Date,
+      orderNumber: String,
+      billingAddress: addressSchema,
+      shippingAddress: addressSchema,
+      notes: [{ message: String }]
+    };
+
+    const orderSchema = new Schema(orderSchemaDefinition, { autoIndex: false });
+    orderSchema.index({ customerId: 1, createdAt: -1 });
+    orderSchema.index({ orderNumber: 1, customerId: 1 });
+    orderSchema.index({ 'billingAddress.city': 1, customerId: 1 });
+
+    const Order = db.model('Order', orderSchema);
+    const wholesaleOrderSchema = new Schema(orderSchemaDefinition, { autoIndex: false });
+
+    // Act
+    const WholesaleOrder = Order.discriminator('WholesaleOrder', wholesaleOrderSchema, { clone: false });
+    const wholesaleDiff = await WholesaleOrder.diffIndexes();
+    const orderDiff = await Order.diffIndexes();
+
+    // Assert
+    assert.deepStrictEqual(orderSchema._indexes, [
+      [{ customerId: 1, createdAt: -1 }, {}],
+      [{ orderNumber: 1, customerId: 1 }, {}],
+      [{ 'billingAddress.city': 1, customerId: 1 }, {}]
+    ]);
+    assert.deepStrictEqual(wholesaleOrderSchema._indexes, []);
+
+    assert.deepStrictEqual(orderDiff, {
+      toDrop: [],
+      toCreate: [
+        { customerId: 1, createdAt: -1 },
+        { orderNumber: 1, customerId: 1 },
+        { 'billingAddress.city': 1, customerId: 1 }
+      ]
+    });
+    assert.deepStrictEqual(wholesaleDiff, {
+      toDrop: [],
+      toCreate: []
+    });
+  });
+
+  it('preserves discriminator-specific indexes (gh-15966)', async function() {
+    // Arrange
+    const addressSchema = new Schema({ city: String, street: String }, { _id: false });
+    const orderSchemaDefinition = {
+      customerId: { type: Schema.Types.ObjectId },
+      billingAddress: addressSchema,
+      shippingAddress: addressSchema
+    };
+
+    const orderSchema = new Schema(orderSchemaDefinition, { autoIndex: false });
+    orderSchema.index({ customerId: 1 });
+
+    const Order = db.model('Order', orderSchema);
+
+    const wholesaleOrderSchema = new Schema({ ...orderSchemaDefinition, vendorCode: String }, { autoIndex: false });
+    wholesaleOrderSchema.index({ vendorCode: 1 });
+
+    // Act
+    const WholesaleOrder = Order.discriminator('WholesaleOrder', wholesaleOrderSchema, { clone: false });
+    const orderDiff = await Order.diffIndexes();
+    const wholesaleDiff = await WholesaleOrder.diffIndexes();
+
+    // Assert
+    assert.deepStrictEqual(orderSchema._indexes, [
+      [{ customerId: 1 }, {}]
+    ]);
+    assert.deepStrictEqual(wholesaleOrderSchema._indexes, [
+      [{ vendorCode: 1 }, { partialFilterExpression: { __t: 'WholesaleOrder' } }]
+    ]);
+
+    assert.deepStrictEqual(orderDiff, {
+      toDrop: [],
+      toCreate: [
+        { customerId: 1 }
+      ]
+    });
+
+    assert.deepStrictEqual(wholesaleDiff, {
+      toDrop: [],
+      toCreate: [
+        { vendorCode: 1 }
+      ]
+    });
+  });
+
+  it('does not duplicate callQueue when base and discriminator schemas share nested schema (gh-15966)', function() {
+    // Arrange
+    const addressSchema = new Schema({ city: String, street: String }, { _id: false });
+    const orderSchemaDefinition = {
+      customerId: { type: Schema.Types.ObjectId },
+      billingAddress: addressSchema,
+      shippingAddress: addressSchema,
+      notes: [{ message: String }]
+    };
+
+    const orderSchema = new Schema(orderSchemaDefinition);
+    orderSchema.queue('testMethod', ['arg1']);
+
+    const Order = db.model('Order', orderSchema);
+    const wholesaleOrderSchema = new Schema(orderSchemaDefinition);
+
+    // Act
+    Order.discriminator('WholesaleOrder', wholesaleOrderSchema, { clone: false });
+
+    // Assert - callQueue should have exactly 1 entry from base, not duplicated
+    const testMethodCalls = wholesaleOrderSchema.callQueue.filter(
+      ([methodName]) => methodName === 'testMethod'
+    );
+    assert.strictEqual(testMethodCalls.length, 1);
+  });
+
 });

@@ -5,14 +5,12 @@ const isBsonType = require('../../lib/helpers/isBsonType');
 
 const Decimal128 = require('mongodb').Decimal128;
 const ObjectId = require('mongodb').ObjectId;
+const Double = require('mongodb').Double;
+const Int32 = require('mongodb').Int32;
 
 describe('isBsonType', () => {
-  it('true for any object with inherited _bsontype property equal typename', () => {
-    assert.ok(isBsonType(Object.create({ _bsontype: 'MyType' }), 'MyType'));
-  });
-
-  it('false for any object with own _bsontype property equal typename', () => {
-    assert.ok(!isBsonType({ _bsontype: 'MyType' }, 'MyType'));
+  it('true for any object with _bsontype property equal typename', () => {
+    assert.ok(isBsonType({ _bsontype: 'MyType' }, 'MyType'));
   });
 
   it('true for any object without _bsontype property and undefined typename', () => {
@@ -32,6 +30,14 @@ describe('isBsonType', () => {
   });
 
   it('true for ObjectId', () => {
-    assert.ok(isBsonType(new ObjectId(), 'ObjectID'));
+    assert.ok(isBsonType(new ObjectId(), 'ObjectId'));
+  });
+
+  it('true for Double', () => {
+    assert.ok(isBsonType(new Double(), 'Double'));
+  });
+
+  it('true for Int32', () => {
+    assert.ok(isBsonType(new Int32(), 'Int32'));
   });
 });

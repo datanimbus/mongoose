@@ -50,29 +50,28 @@ describe('clone', () => {
   });
 
   describe('mongoose object', () => {
+    // Stand-in for `Document.prototype`, so these objects count as documents
+    const documentPrototype = { $isMongooseDocumentPrototype: true };
+
     it('use toObject', () => {
-      const base = {
-        $__: true,
+      const base = Object.assign(Object.create(documentPrototype), {
         myAttr: 'myAttrVal',
         toObject() {
-          const obj = JSON.parse(JSON.stringify(base));
-          obj.toObject = base.toObject;
-          return obj;
+          return { myAttr: base.myAttr };
         }
-      };
+      });
       const cloned = clone(base);
-      assert.deepStrictEqual(cloned, base);
+      assert.deepStrictEqual(cloned, { myAttr: 'myAttrVal' });
       cloned.myAttr = 'otherAttrVal';
       assert.equal(base.myAttr, 'myAttrVal');
       assert.equal(cloned.myAttr, 'otherAttrVal');
     });
 
     it('use toJSON', () => {
-      const base = {
-        $__: true,
+      const base = Object.assign(Object.create(documentPrototype), {
         myAttr: 'myAttrVal',
-        toJSON: () => JSON.stringify({ $__: true, myAttr: 'myAttrVal' })
-      };
+        toJSON: () => JSON.stringify({ myAttr: 'myAttrVal' })
+      });
       const cloned = JSON.parse(clone(base, { json: true }));
       assert.equal(cloned.myAttr, 'myAttrVal');
       cloned.myAttr = 'otherAttrVal';
@@ -82,26 +81,32 @@ describe('clone', () => {
 
     it('skipSingleNestedGetters', () => {
       const baseOpts = { _skipSingleNestedGetters: true, $isSingleNested: true };
-      const base = {
-        $__: true,
+      const base = Object.assign(Object.create(documentPrototype), {
         myAttr: 'myAttrVal',
         $isSingleNested: true,
         toObject(cloneOpts) {
           assert.deepStrictEqual(
-            Object.assign({}, baseOpts, { getters: false }),
+            Object.assign({}, baseOpts),
             cloneOpts
           );
-          const obj = JSON.parse(JSON.stringify(base));
-          obj.toObject = base.toObject;
-          return obj;
+          return { myAttr: base.myAttr, $isSingleNested: true };
         }
-      };
+      });
       const cloned = clone(base, baseOpts);
-      assert.deepStrictEqual(cloned, base);
+      assert.deepStrictEqual(cloned, { myAttr: 'myAttrVal', $isSingleNested: true });
       cloned.myAttr = 'otherAttrVal';
       assert.equal(base.myAttr, 'myAttrVal');
       assert.equal(cloned.myAttr, 'otherAttrVal');
     });
+  });
+
+  it('does not treat user data with a `$__` key as a document', () => {
+    const base = JSON.parse('{"$__":1,"_doc":{"name":"test"},"other":2}');
+    const cloned = clone(base);
+    assert.deepStrictEqual(cloned, { $__: 1, _doc: { name: 'test' }, other: 2 });
+    assert.notStrictEqual(cloned._doc, base._doc);
+
+    assert.deepStrictEqual(clone({ $__: { strictMode: true }, _doc: {} }), { $__: { strictMode: true }, _doc: {} });
   });
 
   describe('global objects', () => {
@@ -185,8 +190,10 @@ describe('clone', () => {
 
   describe('bson', () => {
     it('Decimal128', () => {
-      const base = Object.create({ _bsontype: 'Decimal128' });
-      base.toString = () => '128';
+      const base = {
+        _bsontype: 'Decimal128',
+        toString() { return '128'; }
+      };
       base.constructor = undefined;
       const cloned = clone(base);
       const expected = Decimal.fromString(base.toString());
@@ -194,8 +201,10 @@ describe('clone', () => {
     });
 
     it('Decimal128 (flatternDecimal)', () => {
-      const base = Object.create({ _bsontype: 'Decimal128' });
-      base.toJSON = () => 128;
+      const base = {
+        _bsontype: 'Decimal128',
+        toJSON() { return 128; }
+      };
       base.constructor = undefined;
       const cloned = clone(base, { flattenDecimals: true });
       assert.deepStrictEqual(cloned, base.toJSON());
@@ -213,10 +222,6 @@ describe('clone', () => {
       assert.equal(base.myAttr, 'otherAttrVal');
       assert.equal(cloned.myAttr, 'otherAttrVal');
     });
-  });
-
-  describe('wrapper', () => {
-
   });
 
   describe('any else', () => {
@@ -257,5 +262,56 @@ describe('clone', () => {
       assert.equal(typeof cloned, 'object');
       assert.equal(cloned.constructor, Object);
     });
+  });
+
+  it('retains RegExp options gh-1355', function() {
+    const a = new RegExp('hello', 'igm');
+    assert.ok(a.global);
+    assert.ok(a.ignoreCase);
+    assert.ok(a.multiline);
+
+    const b = clone(a);
+    assert.equal(b.source, a.source);
+    assert.equal(a.global, b.global);
+    assert.equal(a.ignoreCase, b.ignoreCase);
+    assert.equal(a.multiline, b.multiline);
+  });
+
+  it('clones objects created with Object.create(null)', function() {
+    const o = Object.create(null);
+    o.a = 0;
+    o.b = '0';
+    o.c = 1;
+    o.d = '1';
+
+    const out = clone(o);
+    assert.strictEqual(0, out.a);
+    assert.strictEqual('0', out.b);
+    assert.strictEqual(1, out.c);
+    assert.strictEqual('1', out.d);
+    assert.equal(Object.keys(out).length, 4);
+  });
+
+  it('doesnt minimize empty objects in arrays to null (gh-7322)', function() {
+    const o = { arr: [{ a: 42 }, {}, {}] };
+
+    const out = clone(o, { minimize: true });
+    assert.deepEqual(out.arr[0], { a: 42 });
+    assert.deepEqual(out.arr[1], {});
+    assert.deepEqual(out.arr[2], {});
+  });
+
+  it('skips cloning types that have `toBSON()` if `bson` is set (gh-8299)', function() {
+    const o = {
+      toBSON() {
+        return 'toBSON';
+      },
+      valueOf() {
+        return 'valueOf()';
+      }
+    };
+
+    const out = clone(o, { bson: true });
+    assert.deepEqual(out, o);
   });
 });
