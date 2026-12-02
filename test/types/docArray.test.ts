@@ -1,41 +1,10 @@
-import { Schema, model, Document, Types, LeanDocument } from 'mongoose';
-import { expectError, expectType } from 'tsd';
+import { Schema, model, Model, Types, InferSchemaType } from 'mongoose';
+import { expect } from 'tstyche';
 
-const schema: Schema = new Schema({ tags: [new Schema({ name: String })] });
-
-interface Subdoc extends Document {
-  name: string
-}
-
-interface ITest extends Document {
-  tags: Types.DocumentArray<Subdoc>
-}
-
-const Test = model<ITest>('Test', schema);
-
-void async function main() {
-  const doc: ITest = await Test.findOne().orFail();
-
-  doc.tags = new Types.DocumentArray<Subdoc>([]);
-  doc.set('tags', []);
-
-  const record: Subdoc = doc.tags.create({ name: 'test' });
-  doc.tags.push(record);
-
-  doc.tags.push({ name: 'test' });
-
-  await doc.save();
-
-  const _doc: LeanDocument<ITest> = await Test.findOne().orFail().lean();
-  _doc.tags[0].name.substring(1);
-  expectError(_doc.tags.create({ name: 'fail' }));
-}();
-
-// https://github.com/Automattic/mongoose/issues/10293
 async function gh10293() {
   interface ITest {
     name: string;
-    arrayOfArray: Types.Array<string[]>; // <-- Array of Array
+    arrayOfArray: string[][]; // <-- Array of Array
   }
 
   const testSchema = new Schema<ITest>({
@@ -51,7 +20,163 @@ async function gh10293() {
   testSchema.methods.getArrayOfArray = function(this: InstanceType<typeof TestModel>): string[][] { // <-- function to return Array of Array
     const test = this.toObject();
 
-    expectType<string[][]>(test.arrayOfArray);
+    expect(test.arrayOfArray).type.toBe<string[][]>();
     return test.arrayOfArray; // <-- error here if the issue persisted
   };
+}
+
+function gh13087() {
+  interface Book {
+    author: {
+      name: string;
+    };
+  }
+
+  expect(Types.DocumentArray<Book>).type.not.toBeConstructableWith([1, 2, 3]);
+
+  const locationSchema = new Schema(
+    {
+      type: {
+        required: true,
+        type: String,
+        enum: ['Point']
+      },
+      coordinates: {
+        required: true,
+        type: [Number] // [longitude, latitude]
+      }
+    },
+    { _id: false }
+  );
+
+  const pointSchema = new Schema({
+    name: { required: true, type: String },
+    location: { required: true, type: locationSchema }
+  });
+
+  const routeSchema = new Schema({
+    points: { type: [pointSchema] }
+  });
+
+  type Route = InferSchemaType<typeof routeSchema>;
+
+  function getTestRouteData(): Route {
+    return {
+      points: new Types.DocumentArray([
+        { name: 'Test', location: { type: 'Point', coordinates: [1, 2] } }
+      ])
+    };
+  }
+
+  const { points } = getTestRouteData();
+  type ExpectedPointsType = Types.DocumentArray<{
+    name: string;
+    location: {
+      type: 'Point';
+      coordinates: number[];
+    };
+  }>;
+  expect(points).type.toBe<ExpectedPointsType>();
+}
+
+async function gh13424() {
+  const subDoc = {
+    name: { type: String, required: true },
+    controls: { type: String, required: true }
+  };
+
+  const testSchema = new Schema({
+    question: { type: String, required: true },
+    subDocArray: { type: [subDoc], required: true }
+  });
+  const TestModel = model('Test', testSchema);
+
+  const doc = new TestModel();
+  expect(doc.subDocArray[0]._id).type.toBe<Types.ObjectId>();
+}
+
+async function gh14367() {
+  const UserSchema = new Schema(
+    {
+      reminders: {
+        type: [
+          {
+            type: { type: Schema.Types.String },
+            date: { type: Schema.Types.Date },
+            toggle: { type: Schema.Types.Boolean },
+            notified: { type: Schema.Types.Boolean }
+          }
+        ],
+        default: [
+          { type: 'vote', date: new Date(), toggle: false, notified: false },
+          { type: 'daily', date: new Date(), toggle: false, notified: false },
+          { type: 'drop', date: new Date(), toggle: false, notified: false },
+          { type: 'claim', date: new Date(), toggle: false, notified: false },
+          { type: 'work', date: new Date(), toggle: false, notified: false }
+        ]
+      },
+      avatar: {
+        type: Schema.Types.String
+      }
+    },
+    { timestamps: true }
+  );
+
+  type IUser = InferSchemaType<typeof UserSchema>;
+  expect<IUser['reminders'][0]['type']>().type.toBe<string | null | undefined>();
+  expect<IUser['reminders'][0]['date']>().type.toBe<Date | null | undefined>();
+  expect<IUser['reminders'][0]['toggle']>().type.toBe<boolean | null | undefined>();
+  expect<IUser['avatar']>().type.toBe<string | null | undefined>();
+}
+
+function gh14469() {
+  interface Names {
+    _id: Types.ObjectId;
+    firstName: string;
+  }
+  // Document definition
+  interface User {
+    names: Names[];
+  }
+
+  // TMethodsAndOverrides
+  type UserDocumentProps = {
+    names: Types.DocumentArray<Names>;
+  };
+  type UserModelType = Model<User, {}, UserDocumentProps>;
+
+  const userSchema = new Schema<User, UserModelType>(
+    {
+      names: [new Schema<Names>({ firstName: String })]
+    },
+    { timestamps: true }
+  );
+
+  // Create model
+  const UserModel = model<User, UserModelType>('User', userSchema);
+
+  const doc = new UserModel({ names: [{ firstName: 'John' }] });
+
+  const jsonDoc = doc?.toJSON();
+  expect(jsonDoc?.names[0]?.firstName).type.toBe<string>();
+
+  const jsonNames = doc?.names[0]?.toJSON();
+  expect(jsonNames?.firstName).type.toBe<string>();
+}
+
+function gh15041() {
+  const subDoc = {
+    name: { type: String, required: true },
+    age: { type: Number, required: true }
+  };
+
+  const testSchema = new Schema({
+    subdocArray: { type: [subDoc], required: true }
+  });
+
+  const TestModel = model('Test', testSchema);
+
+  const doc = new TestModel({ subdocArray: [{ name: 'John', age: 30 }] });
+  type TestModelDoc = ReturnType<(typeof TestModel)['hydrate']>
+  expect(doc.subdocArray.splice(0, 1, { name: 'Bill' })).type.toBe<TestModelDoc['subdocArray'][0][]>();
 }

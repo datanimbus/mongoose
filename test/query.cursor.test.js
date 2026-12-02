@@ -4,9 +4,13 @@
 
 'use strict';
 
+const { once } = require('events');
+const { Writable } = require('stream');
+const { pipeline } = require('stream/promises');
 const start = require('./common');
 
 const assert = require('assert');
+const sinon = require('sinon');
 
 const mongoose = start.mongoose;
 const Schema = mongoose.Schema;
@@ -38,21 +42,6 @@ describe('QueryCursor', function() {
   });
 
   describe('#next()', function() {
-    it('with callbacks', function(done) {
-      const cursor = Model.find().sort({ name: 1 }).cursor();
-      cursor.next(function(error, doc) {
-        assert.ifError(error);
-        assert.equal(doc.name, 'Axl');
-        assert.equal(doc.test, 'test');
-        cursor.next(function(error, doc) {
-          assert.ifError(error);
-          assert.equal(doc.name, 'Slash');
-          assert.equal(doc.test, 'test');
-          done();
-        });
-      });
-    });
-
     it('with promises', function(done) {
       const cursor = Model.find().sort({ name: 1 }).cursor();
       cursor.next().then(function(doc) {
@@ -66,20 +55,15 @@ describe('QueryCursor', function() {
       });
     });
 
-    it('with limit (gh-4266)', function(done) {
+    it('with limit (gh-4266)', async function() {
       const cursor = Model.find().limit(1).sort({ name: 1 }).cursor();
-      cursor.next(function(error, doc) {
-        assert.ifError(error);
-        assert.equal(doc.name, 'Axl');
-        cursor.next(function(error, doc) {
-          assert.ifError(error);
-          assert.ok(!doc);
-          done();
-        });
-      });
+      const doc = await cursor.next();
+      assert.equal(doc.name, 'Axl');
+      const doc2 = await cursor.next();
+      assert.ok(!doc2);
     });
 
-    it('with projection', function(done) {
+    it('with projection', async function() {
       const personSchema = new Schema({
         name: String,
         born: String
@@ -89,23 +73,16 @@ describe('QueryCursor', function() {
         { name: 'Axl Rose', born: 'William Bruce Rose' },
         { name: 'Slash', born: 'Saul Hudson' }
       ];
-      Person.create(people, function(error) {
-        assert.ifError(error);
-        const cursor = Person.find({}, { _id: 0, name: 1 }).sort({ name: 1 }).cursor();
-        cursor.next(function(error, doc) {
-          assert.ifError(error);
-          assert.equal(doc._id, undefined);
-          assert.equal(doc.name, 'Axl Rose');
-          assert.equal(doc.born, undefined);
-          cursor.next(function(error, doc) {
-            assert.ifError(error);
-            assert.equal(doc._id, undefined);
-            assert.equal(doc.name, 'Slash');
-            assert.equal(doc.born, undefined);
-            done();
-          });
-        });
-      });
+      await Person.create(people);
+      const cursor = Person.find({}, { _id: 0, name: 1 }).sort({ name: 1 }).cursor();
+      const doc1 = await cursor.next();
+      assert.equal(doc1._id, undefined);
+      assert.equal(doc1.name, 'Axl Rose');
+      assert.equal(doc1.born, undefined);
+      const doc2 = await cursor.next();
+      assert.equal(doc2._id, undefined);
+      assert.equal(doc2.name, 'Slash');
+      assert.equal(doc2.born, undefined);
     });
 
     describe('with populate', function() {
@@ -213,34 +190,30 @@ describe('QueryCursor', function() {
       });
     });
 
-    it('casting ObjectIds with where() (gh-4355)', function(done) {
-      Model.findOne(function(error, doc) {
-        assert.ifError(error);
-        assert.ok(doc);
-        const query = { _id: doc._id.toHexString() };
-        Model.find().where(query).cursor().next(function(error, doc) {
-          assert.ifError(error);
-          assert.ok(doc);
-          done();
-        });
-      });
+    it('casting ObjectIds with where() (gh-4355)', async function() {
+      let doc = await Model.findOne();
+      assert.ok(doc);
+      const query = { _id: doc._id.toHexString() };
+      doc = await Model.find().where(query).cursor().next();
+      assert.ok(doc);
     });
 
-    it('cast errors (gh-4355)', function(done) {
-      Model.find().where({ _id: 'BadId' }).cursor().next(function(error) {
+    it('cast errors (gh-4355)', async function() {
+      try {
+        await Model.find().where({ _id: 'BadId' }).cursor().next();
+        assert.ok(false);
+      } catch (error) {
         assert.ok(error);
         assert.equal(error.name, 'CastError');
         assert.equal(error.path, '_id');
-        done();
-      });
+      }
     });
 
     it('with pre-find hooks (gh-5096)', async function() {
       const schema = new Schema({ name: String });
       let called = 0;
-      schema.pre('find', function(next) {
+      schema.pre('find', function() {
         ++called;
-        next();
       });
 
       db.deleteModel(/Test/);
@@ -331,24 +304,20 @@ describe('QueryCursor', function() {
       });
     });
 
-    it('with #next', function(done) {
+    it('with #next', async function() {
       const cursor = Model.find().sort({ name: 1 }).cursor()
         .map(function(obj) {
           obj.name += '_next';
           return obj;
         });
 
-      cursor.next(function(error, doc) {
-        assert.ifError(error);
-        assert.equal(doc.name, 'Axl_next');
-        assert.equal(doc.test, 'test');
-        cursor.next(function(error, doc) {
-          assert.ifError(error);
-          assert.equal(doc.name, 'Slash_next');
-          assert.equal(doc.test, 'test');
-          done();
-        });
-      });
+      const doc = await cursor.next();
+      assert.equal(doc.name, 'Axl_next');
+      assert.equal(doc.test, 'test');
+
+      const doc2 = await cursor.next();
+      assert.equal(doc2.name, 'Slash_next');
+      assert.equal(doc2.test, 'test');
     });
   });
 
@@ -432,28 +401,26 @@ describe('QueryCursor', function() {
   });
 
   describe('#close()', function() {
-    it('works (gh-4258)', function(done) {
+    it('works (gh-4258)', async function() {
       const cursor = Model.find().sort({ name: 1 }).cursor();
-      cursor.next(function(error, doc) {
-        assert.ifError(error);
-        assert.equal(doc.name, 'Axl');
-        assert.equal(doc.test, 'test');
+      const doc = await cursor.next();
+      assert.equal(doc.name, 'Axl');
+      assert.equal(doc.test, 'test');
 
-        let closed = false;
-        cursor.on('close', function() {
-          closed = true;
-        });
-
-        cursor.close(function(error) {
-          assert.ifError(error);
-          assert.ok(closed);
-          cursor.next(function(error) {
-            assert.ok(error);
-            assert.equal(error.name, 'MongoCursorExhaustedError');
-            done();
-          });
-        });
+      let closed = false;
+      cursor.on('close', function() {
+        closed = true;
       });
+
+      await cursor.close();
+      assert.ok(closed);
+      try {
+        await cursor.next();
+        assert.ok(false);
+      } catch (error) {
+        assert.equal(error.name, 'MongooseError');
+        assert.ok(error.message.includes('closed cursor'), error.message);
+      }
     });
   });
 
@@ -474,7 +441,7 @@ describe('QueryCursor', function() {
     assert.ok(!doc.$__);
   });
 
-  it('data before close (gh-4998)', function(done) {
+  it('data before close (gh-4998)', async function() {
     const userSchema = new mongoose.Schema({
       name: String
     });
@@ -488,29 +455,64 @@ describe('QueryCursor', function() {
       });
     }
 
-    User.insertMany(users, function(error) {
-      assert.ifError(error);
+    await User.insertMany(users);
 
-      const stream = User.find({}).cursor();
-      const docs = [];
+    const stream = User.find({}).cursor();
+    const docs = [];
 
-      stream.on('data', function(doc) {
-        docs.push(doc);
-      });
-
-      stream.on('close', function() {
-        assert.equal(docs.length, 100);
-        done();
-      });
+    stream.on('data', function(doc) {
+      docs.push(doc);
     });
+
+    await new Promise(resolve => {
+      stream.on('close', resolve);
+    });
+    assert.equal(docs.length, 100);
   });
 
-  it('pulls schema-level readPreference (gh-8421)', function() {
+  it('pulls schema-level readPreference (gh-8421)', async function() {
     const read = 'secondaryPreferred';
     const User = db.model('User', Schema({ name: String }, { read }));
     const cursor = User.find().cursor();
 
-    assert.equal(cursor.options.readPreference.mode, read);
+    await new Promise(resolve => cursor.once('cursor', resolve));
+
+    assert.equal(cursor.options.readPreference, read);
+  });
+
+  it('preserves options object identity after opening the cursor', async function() {
+    // Arrange
+    const userSchema = new Schema({ name: String });
+    const User = db.model('User', userSchema);
+    const cursor = User.find().cursor({ batchSize: 1 });
+    const options = cursor.options;
+
+    // Act
+    await once(cursor, 'cursor');
+    await cursor.close();
+
+    // Assert
+    assert.strictEqual(cursor.options, options);
+  });
+
+  it('strips middleware added to options before opening the cursor', async function() {
+    // Arrange
+    let continuePreHook;
+    const preHookPromise = new Promise(resolve => { continuePreHook = resolve; });
+    const userSchema = new Schema({ name: String });
+    userSchema.pre('find', () => preHookPromise);
+    const User = db.model('User', userSchema);
+    const cursor = User.find().cursor();
+    const cursorOpened = once(cursor, 'cursor');
+    cursor.options.middleware = false;
+
+    // Act
+    continuePreHook();
+    await cursorOpened;
+    await cursor.close();
+
+    // Assert
+    assert.ok(!Object.hasOwn(cursor.options, 'middleware'));
   });
 
   it('eachAsync() with parallel > numDocs (gh-8422)', async function() {
@@ -575,7 +577,7 @@ describe('QueryCursor', function() {
     setTimeout(() => {
       assert.equal(closeEventTriggeredCount, 1);
       done();
-    }, 20);
+    }, 200);
   });
 
   it('closing query cursor emits `close` event only once with stream pause/resume (gh-10876)', function(done) {
@@ -744,7 +746,9 @@ describe('QueryCursor', function() {
 
   it('post hooks (gh-9435)', async function() {
     const schema = new mongoose.Schema({ name: String });
+    const postHookDocs = [];
     schema.post('find', function(docs) {
+      postHookDocs.push(docs.map(doc => doc.name));
       docs.forEach(doc => { doc.name = doc.name.toUpperCase(); });
     });
     const Movie = db.model('Movie', schema);
@@ -759,6 +763,8 @@ describe('QueryCursor', function() {
     const arr = [];
     await Movie.find().sort({ name: -1 }).cursor().
       eachAsync(doc => arr.push(doc.name));
+
+    assert.deepEqual(postHookDocs, [['Kickboxer'], ['Ip Man'], ['Enter the Dragon']]);
     assert.deepEqual(arr, ['KICKBOXER', 'IP MAN', 'ENTER THE DRAGON']);
   });
 
@@ -844,7 +850,6 @@ describe('QueryCursor', function() {
     const docs = await Example.find().sort('foo');
     assert.deepStrictEqual(docs.map(d => d.foo), ['example1', 'example2']);
   });
-
   it('should allow middleware to run before applying _optionsForExec() gh-13417', async function() {
     const testSchema = new Schema({
       a: Number,
@@ -867,6 +872,236 @@ describe('QueryCursor', function() {
     assert.equal(typeof cursorMiddleSelect[1].b, 'undefined');
     assert.equal(typeof cursorMiddleSelect[0].c, 'undefined');
     assert.equal(typeof cursorMiddleSelect[1].c, 'undefined');
+  });
+
+  it('handles skipMiddlewareFunction() (gh-13411)', async function() {
+    const schema = new mongoose.Schema({ name: String });
+
+    schema.pre('find', async() => {
+      throw mongoose.skipMiddlewareFunction();
+    });
+
+    const Movie = db.model('Movie', schema);
+
+    await Movie.deleteMany({});
+    await Movie.create([
+      { name: 'Kickboxer' },
+      { name: 'Ip Man' },
+      { name: 'Enter the Dragon' }
+    ]);
+
+    const arr = [];
+    await Movie.find({}).cursor().eachAsync(doc => arr.push(doc.name));
+    assert.strictEqual(arr.length, 0);
+  });
+
+  it('supports including fields using plus path that have select: false in schema (gh-13773)', async function() {
+    const kittySchema = new mongoose.Schema({
+      name: String,
+      age: {
+        select: false,
+        type: Number
+      }
+    });
+
+    db.deleteModel(/Test/);
+    const Kitten = db.model('Test', kittySchema);
+    await Kitten.deleteMany({});
+    const silence = new Kitten({ name: 'Silence', age: 2 });
+    await silence.save();
+
+    const cursor = Kitten.find().select('+age').cursor();
+
+    const kittens = [];
+    for await (const kitten of cursor) {
+      kittens.push(kitten);
+    }
+    assert.strictEqual(kittens.length, 1);
+    assert.strictEqual(kittens[0].name, 'Silence');
+    assert.strictEqual(kittens[0].age, 2);
+  });
+
+  it('throws if calling skipMiddlewareFunction() with non-empty array (gh-13411)', async function() {
+    const schema = new mongoose.Schema({ name: String });
+
+    schema.pre('find', () => {
+      throw mongoose.skipMiddlewareFunction([{ name: 'bar' }]);
+    });
+
+    const Movie = db.model('Movie', schema);
+
+    await Movie.deleteMany({});
+    await Movie.create([
+      { name: 'Kickboxer' },
+      { name: 'Ip Man' },
+      { name: 'Enter the Dragon' }
+    ]);
+
+    const err = await Movie.find().cursor().
+      eachAsync(() => {}).
+      then(() => null, err => err);
+    assert.ok(err);
+    assert.ok(err.message.includes('skipMiddlewareFunction'), err.message);
+  });
+
+  it('returns the underlying Node driver cursor with getDriverCursor()', async function() {
+    const schema = new mongoose.Schema({ name: String });
+    // Add some middleware to ensure the cursor hasn't been created yet when `cursor()` is called.
+    schema.pre('find', async function() {
+      await new Promise(resolve => setTimeout(resolve, 10));
+    });
+
+    const Movie = db.model('Movie', schema);
+
+    await Movie.deleteMany({});
+    await Movie.create([
+      { name: 'Kickboxer' },
+      { name: 'Ip Man' },
+      { name: 'Enter the Dragon' }
+    ]);
+
+    const cursor = await Movie.find({}).cursor();
+    assert.ok(!cursor.cursor);
+    const driverCursor = await cursor.getDriverCursor();
+    assert.ok(cursor.cursor);
+    assert.equal(driverCursor, cursor.cursor);
+  });
+
+  for (const waitForError of [false, true]) {
+    it(`rejects getDriverCursor() called ${waitForError ? 'after' : 'before'} a pre-find error`, async function() {
+      const hookError = new Error('pre-find failed');
+      const schema = new Schema({ name: String });
+      schema.pre('find', async function() {
+        throw hookError;
+      });
+      const TestModel = db.model('FailingCursor', schema);
+      const cursor = TestModel.find().cursor();
+      const errorPromise = once(cursor, 'error');
+
+      if (waitForError) {
+        await errorPromise;
+      }
+
+      await assert.rejects(cursor.getDriverCursor(), error => error === hookError);
+      await errorPromise;
+    });
+  }
+
+  it('handles destroy() (gh-14966)', async function() {
+    db.deleteModel(/Test/);
+    const TestModel = db.model('Test', mongoose.Schema({ name: String }));
+
+    const stream = await TestModel.find().cursor();
+    assert.ok(stream.cursor);
+    assert.ok(!stream.cursor.closed);
+
+    stream.destroy();
+
+    await once(stream.cursor, 'close');
+    assert.ok(stream.destroyed);
+    assert.ok(stream.cursor.closed);
+  });
+
+  it('waits for the driver cursor to close before emitting close on destroy()', async function() {
+    const cursor = Model.find().cursor();
+    const driverCursor = await cursor.getDriverCursor();
+    let finishClose;
+    const closeStub = sinon.stub(driverCursor, 'close').callsFake(() => new Promise(resolve => {
+      finishClose = resolve;
+    }));
+    let closed = false;
+    cursor.once('close', () => { closed = true; });
+    const closePromise = once(cursor, 'close');
+
+    try {
+      cursor.destroy();
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(closeStub.callCount, 1);
+      assert.equal(closed, false);
+      assert.equal(cursor._closed, false);
+    } finally {
+      finishClose();
+      await closePromise;
+      closeStub.restore();
+      await driverCursor.close();
+    }
+
+    assert.equal(closed, true);
+    assert.equal(cursor._closed, true);
+  });
+
+  it('emits driver cursor close errors on destroy()', async function() {
+    const cursor = Model.find().cursor();
+    const driverCursor = await cursor.getDriverCursor();
+    const closeError = new Error('driver cursor close failed');
+    const closeStub = sinon.stub(driverCursor, 'close').rejects(closeError);
+    const closePromise = once(cursor, 'close');
+
+    try {
+      cursor.destroy();
+      await assert.rejects(closePromise, error => error === closeError);
+      assert.equal(cursor._closed, false);
+    } finally {
+      closeStub.restore();
+      await driverCursor.close();
+    }
+  });
+
+  it('emits the error passed to destroy() (gh-16609)', async function() {
+    const cursor = Model.find().cursor();
+    const driverCursor = await cursor.getDriverCursor();
+    const destroyError = new Error('consumer stopped reading');
+
+    cursor.destroy(destroyError);
+
+    const [error] = await once(cursor, 'error');
+    assert.strictEqual(error, destroyError);
+    assert.ok(driverCursor.closed);
+  });
+
+  it('does not re-emit a read error when pipeline() destroys the cursor (gh-16609)', async function() {
+    const cursor = Model.find().cursor();
+    const driverCursor = await cursor.getDriverCursor();
+    const readError = new Error('driver read failed');
+    sinon.stub(driverCursor, 'next').rejects(readError);
+    const errors = [];
+    cursor.on('error', error => errors.push(error));
+    const closed = new Promise(resolve => cursor.once('close', resolve));
+
+    const sink = new Writable({ objectMode: true, write(doc, encoding, callback) { callback(); } });
+    await assert.rejects(pipeline(cursor, sink), error => error === readError);
+    await closed;
+
+    assert.deepStrictEqual(errors, [readError]);
+  });
+
+  it('does not throw when destroy() gets an error and there are no error listeners (gh-16609)', async function() {
+    const cursor = Model.find().cursor();
+    const driverCursor = await cursor.getDriverCursor();
+    const destroyError = new Error('consumer stopped reading');
+    // Not `once(cursor, 'close')`, because that adds an error listener
+    const closed = new Promise(resolve => cursor.once('close', resolve));
+
+    cursor.destroy(destroyError);
+    await closed;
+
+    assert.strictEqual(cursor.errored, destroyError);
+    assert.ok(driverCursor.closed);
+  });
+
+  it('handles destroy() before cursor is created (gh-14966)', async function() {
+    db.deleteModel(/Test/);
+    const schema = mongoose.Schema({ name: String });
+    schema.pre('find', () => new Promise(resolve => setTimeout(resolve, 10)));
+    const TestModel = db.model('Test', schema);
+
+    const stream = await TestModel.find().cursor();
+    assert.ok(!stream.cursor);
+    stream.destroy();
+
+    await once(stream, 'cursor');
+    assert.ok(stream.destroyed);
+    assert.ok(stream.cursor.closed);
   });
 
   it('applies sanitizeFilter (gh-15720)', async function() {

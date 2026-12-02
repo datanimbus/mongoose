@@ -1,6 +1,5 @@
 import { ObjectId } from 'mongodb';
-import type { PipelineStage } from 'mongoose';
-import { expectError, expectType } from 'tsd';
+import type { PipelineStage, QueryFilter } from 'mongoose';
 
 /**
  * $addFields:
@@ -557,4 +556,52 @@ function gh12269() {
       }]
     }
   };
+}
+const vectorSearchStages: PipelineStage[] = [
+  {
+    $vectorSearch: {
+      index: 'title_vector_index',
+      path: 'embedding',
+      queryVector: [0.522, 0.123, 0.487],
+      limit: 5,
+      numCandidates: 100
+    }
+  },
+  {
+    $project: {
+      title: 1,
+      score: { $meta: 'searchScore' }
+    }
+  }
+];
+
+const vectorSearchAutoEmbedStages: PipelineStage[] = [
+  {
+    $vectorSearch: {
+      index: 'auto_embed_index',
+      path: 'response',
+      query: { text: 'hello' },
+      model: 'voyage-4',
+      limit: 5,
+      numCandidates: 100
+    }
+  }
+];
+
+function gh16006() {
+  interface MyDoc {
+    _id: string;
+    name: string;
+  }
+
+  const matchCriteria: QueryFilter<MyDoc> = {
+    _id: 'foobar',
+    name: 'test'
+  };
+
+  const pipeline: PipelineStage[] = [
+    {
+      $match: matchCriteria
+    }
+  ];
 }

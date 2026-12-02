@@ -67,17 +67,16 @@ describe('versioning', function() {
     BlogPost = db.model('BlogPost', BlogPost);
   });
 
-  it('is only added to parent schema (gh-1265)', function(done) {
+  it('is only added to parent schema (gh-1265)', function() {
     assert.ok(BlogPost.schema.path('__v'));
     assert.ok(!BlogPost.schema.path('comments').__v);
     assert.ok(!BlogPost.schema.path('meta.nested').__v);
-    done();
   });
 
-  it('versioning without version key', function(done) {
+  it('versioning without version key', async function() {
     const V = BlogPost;
 
-    const doc = new V();
+    let doc = new V();
     doc.numbers = [3, 4, 5, 6, 7];
     doc.comments = [
       { title: 'does it work?', date: new Date() },
@@ -86,147 +85,99 @@ describe('versioning', function() {
       { title: 'hi', date: new Date() }
     ];
 
-    function test(err) {
-      assert.ifError(err);
-      // test getting docs back from db missing version key
-      V.findById(doc).select('numbers comments').exec(function(err, doc) {
-        assert.ifError(err);
-        doc.comments[0].title = 'no version was included';
-        const d = doc.$__delta();
-        assert.ok(!d[0].__v, 'no version key was selected so should not be included');
-        done();
-      });
-    }
-
-    doc.save(test);
+    await doc.save();
+    doc = await V.findById(doc).select('numbers comments');
+    doc.comments[0].title = 'no version was included';
+    const d = doc.$__delta();
+    assert.ok(!d[0].__v, 'no version key was selected so should not be included');
   });
 
-  it('version works with strict docs', function(done) {
+  it('version works with strict docs', async function() {
     const schema = new Schema({ str: ['string'] }, { strict: true, collection: 'versionstrict_' + random() });
     db.deleteModel(/BlogPost/);
     const M = db.model('BlogPost', schema);
-    const m = new M({ str: ['death', 'to', 'smootchy'] });
-    m.save(function(err) {
-      assert.ifError(err);
-      M.find(m, function(err, m) {
-        assert.ifError(err);
-        assert.equal(m.length, 1);
-        m = m[0];
-        assert.equal(m._doc.__v, 0);
-        m.str.pull('death');
-        m.save(function(err) {
-          assert.ifError(err);
-          M.findById(m, function(err, m) {
-            assert.ifError(err);
-            assert.equal(m._doc.__v, 1);
-            assert.equal(m.str.length, 2);
-            assert.ok(!~m.str.indexOf('death'));
-            done();
-          });
-        });
-      });
-    });
+    let m = new M({ str: ['death', 'to', 'smootchy'] });
+    await m.save();
+    m = await M.find(m);
+    assert.equal(m.length, 1);
+    m = m[0];
+    assert.equal(m._doc.__v, 0);
+    m.str.pull('death');
+    await m.save();
+    m = await M.findById(m);
+    assert.equal(m._doc.__v, 1);
+    assert.equal(m.str.length, 2);
+    assert.ok(!~m.str.indexOf('death'));
   });
 
-  it('version works with existing unversioned docs', function(done) {
+  it('version works with existing unversioned docs', async function() {
     const V = BlogPost;
 
-    V.collection.insertOne({ title: 'unversioned', numbers: [1, 2, 3] }, function(err) {
-      assert.ifError(err);
-      V.findOne({ title: 'unversioned' }, function(err, d) {
-        assert.ifError(err);
-        assert.ok(!d._doc.__v);
-        d.numbers.splice(1, 1, 10);
-        const o = d.$__delta();
-        assert.equal(o[0].__v, undefined);
-        assert.ok(o[1].$inc);
-        assert.equal(o[1].$inc.__v, 1);
-        d.save(function(err, d) {
-          assert.ifError(err);
-          assert.equal(d._doc.__v, 1);
-          V.findById(d, function(err, d) {
-            assert.ifError(err);
-            assert.ok(d);
-            done();
-          });
-        });
-      });
-    });
+    await V.collection.insertOne({ title: 'unversioned', numbers: [1, 2, 3] });
+    let d = await V.findOne({ title: 'unversioned' });
+    assert.ok(!d._doc.__v);
+    d.numbers.splice(1, 1, 10);
+    const o = d.$__delta();
+    assert.equal(o[0].__v, undefined);
+    assert.ok(o[1].$inc);
+    assert.equal(o[1].$inc.__v, 1);
+    await d.save();
+    assert.equal(d._doc.__v, 1);
+    d = await V.findById(d);
+    assert.ok(d);
   });
 
-  it('versionKey is configurable', function(done) {
+  it('versionKey is configurable', async function() {
     const schema = new Schema(
       { configured: 'bool' },
       { versionKey: 'lolwat', collection: 'configuredversion' + random() });
     const V = db.model('Test', schema);
-    const v = new V({ configured: true });
-    v.save(function(err) {
-      assert.ifError(err);
-      V.findById(v, function(err1, v) {
-        assert.ifError(err1);
-        assert.equal(v._doc.lolwat, 0);
-        done();
-      });
-    });
+    let v = new V({ configured: true });
+    await v.save();
+    v = await V.findById(v);
+    assert.equal(v._doc.lolwat, 0);
   });
 
-  it('can be disabled', function(done) {
+  it('can be disabled', async function() {
     const schema = new Schema({ x: ['string'] }, { versionKey: false });
     const M = db.model('Test', schema);
-    M.create({ x: ['hi'] }, function(err, doc) {
-      assert.ifError(err);
-      assert.equal('__v' in doc._doc, false);
-      doc.x.pull('hi');
-      doc.save(function(err) {
-        assert.ifError(err);
-        assert.equal('__v' in doc._doc, false);
+    let doc = await M.create({ x: ['hi'] });
+    assert.equal('__v' in doc._doc, false);
+    doc.x.pull('hi');
+    await doc.save();
+    assert.equal('__v' in doc._doc, false);
 
-        doc.set('x.0', 'updated');
-        const d = doc.$__delta()[0];
-        assert.equal(d.__v, undefined, 'version should not be added to where clause');
+    doc.set('x.0', 'updated');
+    const d = doc.$__delta()[0];
+    assert.equal(d.__v, undefined, 'version should not be added to where clause');
 
-        M.collection.findOne({ _id: doc._id }, function(err, doc) {
-          assert.equal('__v' in doc, false);
-          done();
-        });
-      });
-    });
+    doc = await M.collection.findOne({ _id: doc._id });
+    assert.equal('__v' in doc, false);
   });
 
-  it('works with numbericAlpha paths', function(done) {
+  it('works with numbericAlpha paths', async function() {
     const M = BlogPost;
     const m = new M({ mixed: {} });
     const path = 'mixed.4a';
     m.set(path, 2);
-    m.save(function(err) {
-      assert.ifError(err);
-      done();
-    });
+    await m.save();
   });
 
   describe('doc.increment()', function() {
-    it('works without any other changes (gh-1475)', function(done) {
+    it('works without any other changes (gh-1475)', async function() {
       const V = BlogPost;
 
-      const doc = new V();
-      doc.save(function(err) {
-        assert.ifError(err);
-        assert.equal(doc.__v, 0);
+      let doc = new V();
+      await doc.save();
+      assert.equal(doc.__v, 0);
 
-        doc.increment();
+      doc.increment();
 
-        doc.save(function(err) {
-          assert.ifError(err);
+      await doc.save();
+      assert.equal(doc.__v, 1);
 
-          assert.equal(doc.__v, 1);
-
-          V.findById(doc, function(err, doc) {
-            assert.ifError(err);
-            assert.equal(doc.__v, 1);
-            done();
-          });
-        });
-      });
+      doc = await V.findById(doc);
+      assert.equal(doc.__v, 1);
     });
   });
 
@@ -561,40 +512,50 @@ describe('versioning', function() {
     assert.equal(err.name, 'VersionError');
   });
 
-  it('gh-1898', function(done) {
+  it('should support optimisticConcurrency being an array of strings', async function() {
+    const thingSchema = new Schema({ price: Number, name: String }, { optimisticConcurrency: ['price', 'name'] });
+    const Thing = db.model('Thing', thingSchema);
+
+    const thing = await Thing.create({ price: 1, name: 'Test' });
+    await thing.save();
+    assert.equal(thing.__v, 0);
+    const thing_1 = await Thing.findById(thing.id);
+    const thing_2 = await Thing.findById(thing.id);
+    thing_1.set({ price: 2, name: 'Testerson' });
+    await thing_1.save();
+    assert.equal(thing_1.__v, 1);
+    thing_2.set({ price: 1, name: 'Test' });
+    const err = await thing_2.save().then(() => null, err => err);
+    assert.ok(!err);
+  });
+
+  it('gh-1898', async function() {
     const schema = new Schema({ tags: [String], name: String });
 
     const M = db.model('Test', schema);
 
     const m = new M({ tags: ['eggs'] });
 
-    m.save(function(err) {
-      assert.ifError(err);
+    await m.save();
+    m.tags.push('bacon');
+    m.name = 'breakfast';
+    m.tags[0] = 'eggs';
+    m.markModified('tags.0');
 
-      m.tags.push('bacon');
-      m.name = 'breakfast';
-      m.tags[0] = 'eggs';
-      m.markModified('tags.0');
-
-      assert.equal(m.$__where(m.$__delta()[0]).__v, 0);
-      assert.equal(m.$__delta()[1].$inc.__v, 1);
-      done();
-    });
+    assert.equal(m.$__where(m.$__delta()[0]).__v, 0);
+    assert.equal(m.$__delta()[1].$inc.__v, 1);
   });
 
-  it('can remove version key from toObject() (gh-2675)', function(done) {
+  it('can remove version key from toObject() (gh-2675)', async function() {
     const schema = new Schema({ name: String });
     const M = db.model('Test', schema);
 
     const m = new M();
-    m.save(function(err, m) {
-      assert.ifError(err);
-      let obj = m.toObject();
-      assert.equal(obj.__v, 0);
-      obj = m.toObject({ versionKey: false });
-      assert.equal(obj.__v, undefined);
-      done();
-    });
+    await m.save();
+    let obj = m.toObject();
+    assert.equal(obj.__v, 0);
+    obj = m.toObject({ versionKey: false });
+    assert.equal(obj.__v, undefined);
   });
 
   it('pull doesnt add version where clause (gh-6190)', async function() {
@@ -622,31 +583,19 @@ describe('versioning', function() {
     assert.equal(doc3.unreadPosts.length, 0);
   });
 
-  it('copying doc works (gh-5779)', function(done) {
+  it('copying doc works (gh-5779)', async function() {
     const schema = new Schema({ subdocs: [{ a: Number }] });
     const M = db.model('Test', schema);
     const m = new M({ subdocs: [] });
-    let m2;
-
-    m.save().
-      then(function() {
-        m2 = new M(m);
-        m2.subdocs.push({ a: 2 });
-        return m2.save();
-      }).
-      then(function() {
-        m2.subdocs[0].a = 3;
-        return m2.save();
-      }).
-      then(function() {
-        assert.equal(m2.subdocs[0].a, 3);
-        return M.findById(m._id);
-      }).
-      then(function(doc) {
-        assert.equal(doc.subdocs[0].a, 3);
-        done();
-      }).
-      catch(done);
+    await m.save();
+    const m2 = new M(m);
+    m2.subdocs.push({ a: 2 });
+    await m2.save();
+    m2.subdocs[0].a = 3;
+    await m2.save();
+    assert.equal(m2.subdocs[0].a, 3);
+    const doc = await M.findById(m._id);
+    assert.equal(doc.subdocs[0].a, 3);
   });
 
   it('optimistic concurrency (gh-9001) (gh-5424)', async function() {
@@ -710,5 +659,323 @@ describe('versioning', function() {
     assert.strictEqual(doc.meta.versionKey, 0);
     const fromDb = await Model.findById(doc);
     assert.strictEqual(fromDb.meta.versionKey, 0);
+  });
+
+  describe('version mode accumulation (gh-15888)', function() {
+    const VERSION_ALL = mongoose.Document.VERSION_ALL;
+
+    it('combines VERSION_INC and VERSION_WHERE when pull and index set happen together', async function() {
+      // Arrange
+      const { User, user } = await createTestContext();
+
+      // Act
+      user.items.pull(user.items[0]._id); // VERSION_INC ($pull is an array atomic op)
+      user.tags[0] = 'modified'; // VERSION_WHERE (modifying array element by index)
+      user.$__delta();
+      const versionMode = user.$__.version;
+      await user.save();
+
+      // Assert
+      const afterSave = await User.findById(user._id);
+      assert.strictEqual(versionMode, VERSION_ALL, 'version mode should be VERSION_ALL (3)');
+      assert.strictEqual(user.__v, 1, '__v should be incremented in memory after pull');
+      assert.strictEqual(afterSave.__v, 1, '__v should be incremented in db after pull');
+    });
+
+    it('rejects stale update after pull when another client modifies by index', async function() {
+      // Arrange
+      const { User, user } = await createTestContext();
+      const clientA = await User.findById(user._id);
+      const clientB = await User.findById(user._id);
+
+      // Act - Client A: pull + set index
+      clientA.items.pull(clientA.items[0]._id); // VERSION_INC
+      clientA.tags[0] = 'modified'; // VERSION_WHERE
+      await clientA.save();
+
+      // Client B: stale view, updates by index
+      clientB.items[1].name = 'updated'; // VERSION_WHERE
+      const err = await clientB.save().then(() => null, err => err);
+
+      // Assert
+      assert.ok(err, 'save should throw VersionError due to stale __v');
+      assert.strictEqual(err.name, 'VersionError');
+    });
+
+    it('combines VERSION_WHERE and VERSION_INC regardless of operation order', async function() {
+      // Arrange
+      const { User, user } = await createTestContext();
+
+      // Act - set index first (VERSION_WHERE) then push (VERSION_INC)
+      user.tags[0] = 'modified'; // VERSION_WHERE
+      user.items.push({ name: 'item4' }); // VERSION_INC
+      user.$__delta();
+      const versionMode = user.$__.version;
+      await user.save();
+
+      // Assert
+      const afterSave = await User.findById(user._id);
+      assert.strictEqual(versionMode, VERSION_ALL, 'version mode should be VERSION_ALL (3)');
+      assert.strictEqual(afterSave.__v, 1, '__v should be incremented after push');
+    });
+
+    async function createTestContext() {
+      const schema = new Schema({
+        items: [{ name: String }],
+        tags: [String]
+      });
+      const User = db.model('Test', schema);
+      const user = await User.create({
+        items: [{ name: 'item1' }, { name: 'item2' }, { name: 'item3' }],
+        tags: ['tag1', 'tag2']
+      });
+      return { User, user };
+    }
+  });
+
+  describe('optimisticConcurrency (gh-15912) (gh-15915)', function() {
+    const VERSION_ALL = mongoose.Document.VERSION_ALL;
+
+    describe('optimisticConcurrency: true', function() {
+      it('sets VERSION_ALL when modifying any field', async function() {
+        // Arrange
+        const { user } = await createTestContext({ optimisticConcurrency: true });
+
+        // Act
+        user.balance = 200;
+        user.$__delta();
+
+        // Assert
+        assert.strictEqual(user.$__.version, VERSION_ALL);
+      });
+
+      it('sets VERSION_ALL when modifying array field', async function() {
+        // Arrange
+        const { user } = await createTestContext({ optimisticConcurrency: true });
+
+        // Act
+        user.friends.push('c');
+        user.$__delta();
+
+        // Assert
+        assert.strictEqual(user.$__.version, VERSION_ALL);
+      });
+    });
+
+    describe('optimisticConcurrency: string[]', function() {
+      it('sets VERSION_ALL when modifying specified field', async function() {
+        // Arrange
+        const { user } = await createTestContext({ optimisticConcurrency: ['balance'] });
+
+        // Act
+        user.balance = 200;
+        user.$__delta();
+
+        // Assert
+        assert.strictEqual(user.$__.version, VERSION_ALL);
+      });
+
+      it('sets VERSION_ALL when modifying specified array field', async function() {
+        // Arrange
+        const { user } = await createTestContext({ optimisticConcurrency: ['friends'] });
+
+        // Act
+        user.friends.push('c');
+        user.$__delta();
+
+        // Assert
+        assert.strictEqual(user.$__.version, VERSION_ALL);
+      });
+
+      it('does not set version when modifying non-specified field', async function() {
+        // Arrange
+        const { user } = await createTestContext({ optimisticConcurrency: ['balance'] });
+
+        // Act
+        user.name = 'changed';
+        user.$__delta();
+
+        // Assert
+        assert.strictEqual(user.$__.version, undefined);
+      });
+
+      it('does not set version when modifying non-specified array field', async function() {
+        // Arrange
+        const { user } = await createTestContext({ optimisticConcurrency: ['balance'] });
+
+        // Act
+        user.friends.push('new-friend');
+        user.$__delta();
+
+        // Assert
+        assert.strictEqual(user.$__.version, undefined);
+      });
+
+      it('sets VERSION_ALL when modifying a map key matching a wildcard path (gh-16383)', async function() {
+        // Arrange
+        const userSchema = new Schema({
+          settings: { type: Map, of: String },
+          balance: Number
+        }, { optimisticConcurrency: ['settings.$*'] });
+        const User = db.model('Test', userSchema);
+        const user = await User.create({ settings: { theme: 'dark' }, balance: 100 });
+
+        // Act
+        user.settings.set('theme', 'light');
+        user.$__delta();
+
+        // Assert
+        assert.strictEqual(user.$__.version, VERSION_ALL);
+      });
+
+      it('sets VERSION_ALL when modifying array element path matching a subdocument path (gh-16383)', async function() {
+        // Arrange
+        const postSchema = new Schema({
+          comments: [{ text: String, author: String }],
+          title: String
+        }, { optimisticConcurrency: ['comments.text'] });
+        const Post = db.model('Test', postSchema);
+        const post = await Post.create({ title: 'Hello', comments: [{ text: 'First' }] });
+
+        // Act
+        post.comments[0].text = 'Edited';
+        post.$__delta();
+
+        // Assert
+        assert.strictEqual(post.$__.version, VERSION_ALL);
+      });
+
+      it('does not set version when modifying non-specified subdocument path (gh-16383)', async function() {
+        // Arrange
+        const postSchema = new Schema({
+          comments: [{ text: String, author: String }],
+          title: String
+        }, { optimisticConcurrency: ['comments.text'] });
+        const Post = db.model('Test', postSchema);
+        const post = await Post.create({ title: 'Hello', comments: [{ text: 'First', author: 'A' }] });
+
+        // Act
+        post.comments[0].author = 'B';
+        post.$__delta();
+
+        // Assert
+        assert.strictEqual(post.$__.version, undefined);
+      });
+
+      it('does not set version when modifying non-specified field with wildcard path (gh-16383)', async function() {
+        // Arrange
+        const userSchema = new Schema({
+          settings: { type: Map, of: String },
+          balance: Number
+        }, { optimisticConcurrency: ['settings.$*'] });
+        const User = db.model('Test', userSchema);
+        const user = await User.create({ settings: { theme: 'dark' }, balance: 100 });
+
+        // Act
+        user.balance = 200;
+        user.$__delta();
+
+        // Assert
+        assert.strictEqual(user.$__.version, undefined);
+      });
+    });
+
+    describe('optimisticConcurrency: { exclude: [] }', function() {
+      it('sets VERSION_ALL when modifying non-excluded field', async function() {
+        // Arrange
+        const { user } = await createTestContext({ optimisticConcurrency: { exclude: ['name'] } });
+
+        // Act
+        user.balance = 200;
+        user.$__delta();
+
+        // Assert
+        assert.strictEqual(user.$__.version, VERSION_ALL);
+      });
+
+      it('sets VERSION_ALL when modifying non-excluded array field', async function() {
+        // Arrange
+        const { user } = await createTestContext({ optimisticConcurrency: { exclude: ['name'] } });
+
+        // Act
+        user.friends.push('c');
+        user.$__delta();
+
+        // Assert
+        assert.strictEqual(user.$__.version, VERSION_ALL);
+      });
+
+      it('does not set version when modifying only excluded field', async function() {
+        // Arrange
+        const { user } = await createTestContext({ optimisticConcurrency: { exclude: ['name'] } });
+
+        // Act
+        user.name = 'changed';
+        user.$__delta();
+
+        // Assert
+        assert.strictEqual(user.$__.version, undefined);
+      });
+
+      it('does not set version when modifying only excluded array field', async function() {
+        // Arrange
+        const { user } = await createTestContext({ optimisticConcurrency: { exclude: ['friends'] } });
+
+        // Act
+        user.friends.push('new-friend');
+        user.$__delta();
+
+        // Assert
+        assert.strictEqual(user.$__.version, undefined);
+      });
+
+      it('sets VERSION_ALL when modifying both excluded and non-excluded fields', async function() {
+        // Arrange
+        const { user } = await createTestContext({ optimisticConcurrency: { exclude: ['name'] } });
+
+        // Act
+        user.name = 'changed';
+        user.balance = 200;
+        user.$__delta();
+
+        // Assert
+        assert.strictEqual(user.$__.version, VERSION_ALL);
+      });
+
+      it('does not set version when modifying only a map key excluded by wildcard path (gh-16383)', async function() {
+        // Arrange
+        const userSchema = new Schema({
+          settings: { type: Map, of: String },
+          balance: Number
+        }, { optimisticConcurrency: { exclude: ['settings.$*'] } });
+        const User = db.model('Test', userSchema);
+        const user = await User.create({ settings: { theme: 'dark' }, balance: 100 });
+
+        // Act
+        user.settings.set('theme', 'light');
+        user.$__delta();
+
+        // Assert
+        assert.strictEqual(user.$__.version, undefined);
+      });
+    });
+
+    async function createTestContext({ optimisticConcurrency }) {
+      const schema = new Schema({
+        name: String,
+        balance: Number,
+        friends: [String]
+      }, { optimisticConcurrency });
+
+      const User = db.model('Test', schema);
+
+      const user = await User.create({
+        name: 'test',
+        balance: 100,
+        friends: ['alice', 'bob']
+      });
+
+      return { user };
+    }
   });
 });

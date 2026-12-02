@@ -11,9 +11,18 @@ describe('removeUnusedArrayFilters', function() {
         'requests.$[i].status.bb': 'ON_GOING'
       }
     };
-    const arrayFilters = [{ $or: [{ 'i.no': 1 }] }];
+    const options = { arrayFilters: [{ $or: [{ 'i.no': 1 }] }] };
 
-    const ret = removeUnusedArrayFilters(update, arrayFilters);
-    assert.deepEqual(ret, [{ $or: [{ 'i.no': 1 }] }]);
+    removeUnusedArrayFilters(update, options);
+    assert.deepEqual(options.arrayFilters, [{ $or: [{ 'i.no': 1 }] }]);
+  });
+
+  it('keeps empty array filters so MongoDB reports the error', function() {
+    const update = { $set: { 'arr.$[el].name': 'x' } };
+    const options = { arrayFilters: [{}, { 'el.name': 'y' }] };
+
+    removeUnusedArrayFilters(update, options);
+
+    assert.deepStrictEqual(options.arrayFilters, [{}, { 'el.name': 'y' }]);
   });
 });

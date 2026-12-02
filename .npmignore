@@ -11,9 +11,9 @@ Makefile
 CNAME
 index.html
 index.pug
+llms.txt
 bin/
 tools/31*
-tools/*-tweet-generator
 *.key
 data/
 
@@ -45,9 +45,25 @@ webpack.base.config.js
 
 *.tgz
 
+notes.md
+list.out
+
+# config files
+lgtm.yml
+.mocharc.yml
+.eslintrc.js
+.markdownlint-cli2.cjs
+tsconfig.json
+
+# scripts
+scripts/
+tools/
+
+*.0x
 valnotes.md
 
 coverage
 .nyc_output
 
-.claude
+# TypeScript test configs
+tstyche.*

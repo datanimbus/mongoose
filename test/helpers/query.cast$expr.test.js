@@ -1,6 +1,7 @@
 'use strict';
 
-const { Schema } = require('../common').mongoose;
+const mongoose = require('../common').mongoose;
+const { Schema } = mongoose;
 const assert = require('assert');
 const cast$expr = require('../../lib/helpers/query/cast$expr');
 
@@ -102,10 +103,101 @@ describe('castexpr', function() {
     assert.deepStrictEqual(res, { $in: [{ prop: 42 }, '$docs'] });
   });
 
+  it('casts $in when the search value is an expression', function() {
+    const testSchema = new Schema({ num: Number, nums: [Number], owner: 'ObjectId', ids: ['ObjectId'] });
+
+    let res = cast$expr({ $in: ['$num', '$nums'] }, testSchema);
+    assert.deepStrictEqual(res, { $in: ['$num', '$nums'] });
+
+    res = cast$expr({ $in: ['$owner', '$ids'] }, testSchema);
+    assert.deepStrictEqual(res, { $in: ['$owner', '$ids'] });
+
+    res = cast$expr({ $in: [{ $multiply: ['$num', '2'] }, '$nums'] }, testSchema);
+    assert.deepStrictEqual(res, { $in: [{ $multiply: ['$num', 2] }, '$nums'] });
+
+    res = cast$expr({ $in: [{ $literal: '42' }, '$nums'] }, testSchema);
+    assert.deepStrictEqual(res, { $in: [{ $literal: 42 }, '$nums'] });
+
+    const Test = mongoose.model('CastExprInDocument', new Schema({ name: String }));
+    const doc = new Test({ name: 'test' });
+    res = cast$expr({ $in: [doc, '$ids'] }, testSchema);
+    assert.ok(res.$in[0] instanceof mongoose.Types.ObjectId);
+    assert.strictEqual(res.$in[0].toHexString(), doc._id.toHexString());
+  });
+
   it('casts $not (gh-11689)', function() {
     const testSchema = new Schema({ nums: [Number], docs: [new Schema({ prop: Number }, { _id: false })] });
 
     const res = cast$expr({ $not: { $in: ['42', '$nums'] } }, testSchema);
     assert.deepStrictEqual(res, { $not: { $in: [42, '$nums'] } });
+  });
+
+  it('casts $round (gh-13881)', function() {
+    const testSchema = new Schema({ value: Number });
+
+    let res = cast$expr({ $eq: [{ $round: ['$value', '00'] }, 2] }, testSchema);
+    assert.deepStrictEqual(res, { $eq: [{ $round: ['$value', 0] }, 2] });
+
+    res = cast$expr({ $eq: [{ $round: ['$value'] }, 2] }, testSchema);
+    assert.deepStrictEqual(res, { $eq: [{ $round: ['$value'] }, 2] });
+  });
+
+  it('casts nested expressions on the right-hand side of a comparison', function() {
+    const testSchema = new Schema({ isActive: Boolean, count: Number, nums: [Number] });
+
+    let res = cast$expr({ $eq: ['$isActive', { $gt: ['$count', '5'] }] }, testSchema);
+    assert.deepStrictEqual(res, { $eq: ['$isActive', { $gt: ['$count', 5] }] });
+
+    res = cast$expr({ $eq: ['$isActive', { $in: ['42', '$nums'] }] }, testSchema);
+    assert.deepStrictEqual(res, { $eq: ['$isActive', { $in: [42, '$nums'] }] });
+  });
+
+  it('casts $switch (gh-14751)', function() {
+    const testSchema = new Schema({
+      name: String,
+      scores: [Number]
+    });
+    const res = cast$expr({
+      $eq: [
+        {
+          $switch: {
+            branches: [{ case: { $eq: ['$$NOW', '$$NOW'] }, then: true }],
+            default: false
+          }
+        },
+        true
+      ]
+    }, testSchema);
+    assert.deepStrictEqual(res, {
+      $eq: [
+        {
+          $switch: {
+            branches: [{ case: { $eq: ['$$NOW', '$$NOW'] }, then: true }],
+            default: false
+          }
+        },
+        true
+      ]
+    });
+  });
+
+  it('casts case and then expressions in $switch branches', function() {
+    const testSchema = new Schema({ age: Number, score: Number });
+
+    const res = cast$expr({
+      $switch: {
+        branches: [{ case: { $gte: ['$age', '18'] }, then: { $multiply: ['$score', '2'] } }],
+        default: '$score'
+      }
+    }, testSchema);
+    assert.deepStrictEqual(res, {
+      $switch: {
+        branches: [{ case: { $gte: ['$age', 18] }, then: { $multiply: ['$score', 2] } }],
+        default: '$score'
+      }
+    });
+
+    const res2 = cast$expr({ $switch: { branches: [{ case: { $gte: ['$age', '18'] }, then: undefined }] } }, testSchema);
+    assert.deepStrictEqual(res2, { $switch: { branches: [{ case: { $gte: ['$age', 18] } }] } });
   });
 });

@@ -4,7 +4,7 @@ const mms = require('mongodb-memory-server');
 
 /*
 
-Note: dont use any mocha-specific things in this file, it may or may not be called without mocha (see deno.js)
+Note: dont use any mocha-specific things in this file, it may or may not be called without mocha (see deno.mjs)
 
 */
 
@@ -27,6 +27,7 @@ module.exports.mochaGlobalSetup = async function mochaGlobalSetup() {
   let replseturi;
 
   process.env.RUNTIME_DOWNLOAD = '1'; // ensure MMS is able to download binaries in this context
+  process.env.MONGOMS_MD5_CHECK = '1';
 
   // set some options when running in a CI
   if (process.env.CI) {

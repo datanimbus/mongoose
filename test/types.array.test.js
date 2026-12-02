@@ -70,7 +70,7 @@ describe('types array', function() {
 
       try {
         b.hasAtomics;
-      } catch (_) {
+      } catch {
         threw = true;
       }
 
@@ -79,8 +79,8 @@ describe('types array', function() {
       const a = new MongooseArray([67, 8]).filter(Boolean);
       try {
         a.push(3, 4);
-      } catch (_) {
-        console.error(_);
+      } catch (err) {
+        console.error(err);
         threw = true;
       }
 
@@ -90,7 +90,7 @@ describe('types array', function() {
   });
 
   describe('indexOf()', function() {
-    it('works', function(done) {
+    it('works', async function() {
       const User = db.model('User', UserSchema);
       const Pet = db.model('Pet', PetSchema);
 
@@ -103,38 +103,120 @@ describe('types array', function() {
       tj.pets.push(loki);
       tj.pets.push(jane);
 
-      let pending = 3;
+      await Pet.create([tobi, loki, jane]);
+      await tj.save();
+      const user = await User.findOne({ name: 'tj' });
+      assert.equal(user.pets.length, 3);
+      assert.equal(user.pets.indexOf(tobi.id), 0);
+      assert.equal(user.pets.indexOf(loki.id), 1);
+      assert.equal(user.pets.indexOf(jane.id), 2);
+      assert.equal(user.pets.indexOf(tobi._id), 0);
+      assert.equal(user.pets.indexOf(loki._id), 1);
+      assert.equal(user.pets.indexOf(jane._id), 2);
+    });
 
-      function cb() {
-        Pet.find({}, function(err) {
-          assert.ifError(err);
-          tj.save(function(err) {
-            assert.ifError(err);
-            User.findOne({ name: 'tj' }, function(err, user) {
-              assert.ifError(err);
-              assert.equal(user.pets.length, 3);
-              assert.equal(user.pets.indexOf(tobi.id), 0);
-              assert.equal(user.pets.indexOf(loki.id), 1);
-              assert.equal(user.pets.indexOf(jane.id), 2);
-              assert.equal(user.pets.indexOf(tobi._id), 0);
-              assert.equal(user.pets.indexOf(loki._id), 1);
-              assert.equal(user.pets.indexOf(jane._id), 2);
-              done();
-            });
-          });
-        });
-      }
-
-      [tobi, loki, jane].forEach(function(pet) {
-        pet.save(function() {
-          --pending || cb();
-        });
+    it('matches dates by value', function() {
+      const Test = db.model('Test', new Schema({ dates: [Date], mixed: [] }));
+      const doc = new Test({
+        dates: [new Date('2026-01-01'), new Date('2026-02-01')],
+        mixed: [new Date('2026-01-01').valueOf()]
       });
+
+      assert.equal(doc.dates.indexOf(new Date('2026-01-01')), 0);
+      assert.equal(doc.dates.indexOf(new Date('2026-02-01')), 1);
+      assert.equal(doc.dates.indexOf(new Date('2026-03-01')), -1);
+      assert.equal(doc.dates.indexOf(new Date('2026-01-01'), 1), -1);
+      assert.equal(doc.dates.includes(new Date('2026-02-01')), true);
+      assert.equal(doc.mixed.indexOf(new Date('2026-01-01')), -1);
+    });
+
+    it('matches UUIDs by value', function() {
+      const Test = db.model('Test', new Schema({ ids: ['UUID'] }));
+      const uuid1 = '0a1b2c3d-0000-4000-8000-000000000001';
+      const uuid2 = '0a1b2c3d-0000-4000-8000-000000000002';
+      const doc = new Test({ ids: [uuid1, uuid2] });
+
+      assert.equal(doc.ids.indexOf(new mongoose.Types.UUID(uuid1)), 0);
+      assert.equal(doc.ids.indexOf(new mongoose.Types.UUID(uuid2)), 1);
+      assert.equal(doc.ids.indexOf(new mongoose.Types.UUID(uuid1), 1), -1);
+      assert.equal(doc.ids.indexOf(uuid2), 1);
+      assert.equal(doc.ids.includes(new mongoose.Types.UUID(uuid2)), true);
+    });
+
+    it('matches Decimal128, Double and Buffer values by value', function() {
+      const Test = db.model('Test', new Schema({
+        decimals: [Schema.Types.Decimal128],
+        doubles: [Schema.Types.Double],
+        buffers: [Buffer]
+      }));
+      const doc = new Test({
+        decimals: ['1.5', '2.5'],
+        doubles: [1.5, 2.5],
+        buffers: [Buffer.from([1]), Buffer.from([2])]
+      });
+
+      assert.equal(doc.decimals.indexOf(mongoose.Types.Decimal128.fromString('2.5')), 1);
+      assert.equal(doc.decimals.indexOf(mongoose.Types.Decimal128.fromString('1.5'), 1), -1);
+      assert.equal(doc.decimals.includes(mongoose.Types.Decimal128.fromString('3.5')), false);
+      assert.equal(doc.doubles.indexOf(new mongoose.Types.Double(2.5)), 1);
+      assert.equal(doc.doubles.includes(new mongoose.Types.Double(3.5)), false);
+      assert.equal(doc.buffers.indexOf(Buffer.from([2])), 1);
+      assert.equal(doc.buffers.includes(Buffer.from([3])), false);
+    });
+
+    it('matches Decimal128 values that are numerically equal but written differently', function() {
+      const Test = db.model('Test', new Schema({ decimals: [Schema.Types.Decimal128] }));
+      const doc = new Test({ decimals: ['1.50', '-0', '1E+3', '0.1000000000000000000000000000000001', 'NaN', '0E-10'] });
+      const { Decimal128 } = mongoose.Types;
+
+      assert.equal(doc.decimals.indexOf(Decimal128.fromString('1.5')), 0);
+      assert.equal(doc.decimals.indexOf(Decimal128.fromString('0')), 1);
+      assert.equal(doc.decimals.indexOf(Decimal128.fromString('1000')), 2);
+      assert.equal(doc.decimals.indexOf(Decimal128.fromString('-0'), 2), 5);
+      assert.equal(doc.decimals.indexOf(Decimal128.fromString('0.1')), -1);
+      assert.equal(doc.decimals.indexOf(Decimal128.fromString('NaN')), 4);
+    });
+
+    it('matches Double and Decimal128 values only against the same type', function() {
+      const Test = db.model('Test', new Schema({ mixed: [] }));
+      const { Decimal128, Double } = mongoose.Types;
+      const doc = new Test({ mixed: [4.5, '4.5', new Double(4.5), Decimal128.fromString('4.5')] });
+
+      assert.equal(doc.mixed.indexOf(new Double(4.5)), 2);
+      assert.equal(doc.mixed.indexOf(Decimal128.fromString('4.50')), 3);
+      // Numbers keep using loose equality for backwards compatibility
+      assert.equal(doc.mixed.indexOf('4.5'), 0);
+    });
+
+    it('matches NaN in Double arrays', function() {
+      const Test = db.model('Test', new Schema({ doubles: [Schema.Types.Double] }));
+      const doc = new Test({ doubles: [1.5, NaN] });
+
+      assert.equal(doc.doubles.indexOf(doc.doubles[1]), 1);
+      assert.equal(doc.doubles.indexOf(new mongoose.Types.Double(NaN)), 1);
+
+      doc.doubles.pull(NaN);
+      assert.deepStrictEqual(doc.doubles.map(v => v.valueOf()), [1.5]);
+    });
+
+    it('does not match Buffers with the same bytes but a different subtype', function() {
+      const Test = db.model('Test', new Schema({
+        uuids: [{ type: Buffer, subtype: 4 }],
+        buffers: [Buffer]
+      }));
+      const doc = new Test({ uuids: [Buffer.from([1])], buffers: [Buffer.from([1])] });
+      const other = new Test({ uuids: [Buffer.from([1])] });
+
+      assert.equal(doc.uuids.indexOf(doc.buffers[0]), -1);
+      assert.equal(doc.uuids.indexOf(Buffer.from([1])), -1);
+      assert.equal(doc.buffers.indexOf(doc.uuids[0]), -1);
+      assert.equal(doc.uuids.indexOf(other.uuids[0]), 0);
+      assert.equal(doc.buffers.indexOf(Buffer.from([1])), 0);
     });
   });
 
   describe('includes()', function() {
-    it('works', function(done) {
+    it('works', async function() {
       const User = db.model('User', UserSchema);
       const Pet = db.model('Pet', PetSchema);
 
@@ -147,195 +229,136 @@ describe('types array', function() {
       tj.pets.push(loki);
       tj.pets.push(jane);
 
-      let pending = 3;
-
-      function cb() {
-        Pet.find({}, function(err) {
-          assert.ifError(err);
-          tj.save(function(err) {
-            assert.ifError(err);
-            User.findOne({ name: 'tj' }, function(err, user) {
-              assert.ifError(err);
-              assert.equal(user.pets.length, 3);
-              assert.equal(user.pets.includes(tobi.id), true);
-              assert.equal(user.pets.includes(loki.id), true);
-              assert.equal(user.pets.includes(jane.id), true);
-              assert.equal(user.pets.includes(tobi.id, 1), false);
-              assert.equal(user.pets.includes(loki.id, 1), true);
-              done();
-            });
-          });
-        });
-      }
-
-      [tobi, loki, jane].forEach(function(pet) {
-        pet.save(function() {
-          --pending || cb();
-        });
-      });
+      await Pet.create([tobi, loki, jane]);
+      await tj.save();
+      const user = await User.findOne({ name: 'tj' });
+      assert.equal(user.pets.length, 3);
+      assert.equal(user.pets.includes(tobi.id), true);
+      assert.equal(user.pets.includes(loki.id), true);
+      assert.equal(user.pets.includes(jane.id), true);
+      assert.equal(user.pets.includes(tobi.id, 1), false);
+      assert.equal(user.pets.includes(loki.id, 1), true);
     });
   });
 
   describe('push()', function() {
-    function save(doc, cb) {
-      doc.save(function(err) {
-        if (err) {
-          cb(err);
-          return;
-        }
-        doc.constructor.findById(doc._id, cb);
-      });
+    async function save(doc) {
+      await doc.save();
+      return doc.constructor.findById(doc._id);
     }
 
-    it('works with numbers', function(done) {
+    it('works with numbers', async function() {
       const N = db.model('Test', Schema({ arr: [Number] }));
       const m = new N({ arr: [3, 4, 5, 6] });
-      save(m, function(err, doc) {
-        assert.ifError(err);
-        assert.equal(doc.arr.length, 4);
-        doc.arr.push(8);
-        assert.strictEqual(8, doc.arr[doc.arr.length - 1]);
-        assert.strictEqual(8, doc.arr[4]);
+      let doc = await save(m);
+      assert.equal(doc.arr.length, 4);
+      doc.arr.push(8);
+      assert.strictEqual(8, doc.arr[doc.arr.length - 1]);
+      assert.strictEqual(8, doc.arr[4]);
 
-        save(doc, function(err, doc) {
-          assert.ifError(err);
-          assert.equal(doc.arr.length, 5);
-          assert.strictEqual(3, doc.arr[0]);
-          assert.strictEqual(4, doc.arr[1]);
-          assert.strictEqual(5, doc.arr[2]);
-          assert.strictEqual(6, doc.arr[3]);
-          assert.strictEqual(8, doc.arr[4]);
-
-          done();
-        });
-      });
+      doc = await save(doc);
+      assert.equal(doc.arr.length, 5);
+      assert.strictEqual(3, doc.arr[0]);
+      assert.strictEqual(4, doc.arr[1]);
+      assert.strictEqual(5, doc.arr[2]);
+      assert.strictEqual(6, doc.arr[3]);
+      assert.strictEqual(8, doc.arr[4]);
     });
 
-    it('works with strings', function(done) {
+    it('works with strings', async function() {
       const S = db.model('Test', Schema({ arr: [String] }));
       const m = new S({ arr: [3, 4, 5, 6] });
-      save(m, function(err, doc) {
-        assert.ifError(err);
-        assert.equal(doc.arr.length, 4);
-        doc.arr.push(8);
-        assert.strictEqual('8', doc.arr[doc.arr.length - 1]);
-        assert.strictEqual('8', doc.arr[4]);
+      let doc = await save(m);
+      assert.equal(doc.arr.length, 4);
+      doc.arr.push(8);
+      assert.strictEqual('8', doc.arr[doc.arr.length - 1]);
+      assert.strictEqual('8', doc.arr[4]);
 
-        save(doc, function(err, doc) {
-          assert.ifError(err);
-          assert.equal(doc.arr.length, 5);
-          assert.strictEqual('3', doc.arr[0]);
-          assert.strictEqual('4', doc.arr[1]);
-          assert.strictEqual('5', doc.arr[2]);
-          assert.strictEqual('6', doc.arr[3]);
-          assert.strictEqual('8', doc.arr[4]);
+      doc = await save(doc);
+      assert.equal(doc.arr.length, 5);
+      assert.strictEqual('3', doc.arr[0]);
+      assert.strictEqual('4', doc.arr[1]);
+      assert.strictEqual('5', doc.arr[2]);
+      assert.strictEqual('6', doc.arr[3]);
+      assert.strictEqual('8', doc.arr[4]);
 
-          done();
-        });
-      });
+
     });
 
-    it('works with buffers', function(done) {
+    it('works with buffers', async function() {
       const B = db.model('Test', Schema({ arr: [Buffer] }));
       const m = new B({ arr: [[0], Buffer.alloc(1)] });
-      save(m, function(err, doc) {
-        assert.ifError(err);
-        assert.equal(doc.arr.length, 2);
-        assert.ok(doc.arr[0].isMongooseBuffer);
-        assert.ok(doc.arr[1].isMongooseBuffer);
-        doc.arr.push('nice');
-        assert.equal(doc.arr.length, 3);
-        assert.ok(doc.arr[2].isMongooseBuffer);
-        assert.strictEqual('nice', doc.arr[2].toString('utf8'));
+      let doc = await save(m);
+      assert.equal(doc.arr.length, 2);
+      assert.ok(doc.arr[0].isMongooseBuffer);
+      assert.ok(doc.arr[1].isMongooseBuffer);
+      doc.arr.push('nice');
+      assert.equal(doc.arr.length, 3);
+      assert.ok(doc.arr[2].isMongooseBuffer);
+      assert.strictEqual('nice', doc.arr[2].toString('utf8'));
 
-        save(doc, function(err, doc) {
-          assert.ifError(err);
-          assert.equal(doc.arr.length, 3);
-          assert.ok(doc.arr[0].isMongooseBuffer);
-          assert.ok(doc.arr[1].isMongooseBuffer);
-          assert.ok(doc.arr[2].isMongooseBuffer);
-          assert.strictEqual('\u0000', doc.arr[0].toString());
-          assert.strictEqual('nice', doc.arr[2].toString());
-          done();
-        });
-      });
+      doc = await save(doc);
+      assert.equal(doc.arr.length, 3);
+      assert.ok(doc.arr[0].isMongooseBuffer);
+      assert.ok(doc.arr[1].isMongooseBuffer);
+      assert.ok(doc.arr[2].isMongooseBuffer);
+      assert.strictEqual('\u0000', doc.arr[0].toString());
+      assert.strictEqual('nice', doc.arr[2].toString());
+
     });
 
-    it('works with mixed', function(done) {
+    it('works with mixed', async function() {
       const M = db.model('Test', Schema({ arr: [] }));
 
       const m = new M({ arr: [3, { x: 1 }, 'yes', [5]] });
-      save(m, function(err, doc) {
-        assert.ifError(err);
-        assert.equal(doc.arr.length, 4);
-        doc.arr.push(null);
-        assert.equal(doc.arr.length, 5);
-        assert.strictEqual(null, doc.arr[4]);
+      let doc = await save(m);
+      assert.equal(doc.arr.length, 4);
+      doc.arr.push(null);
+      assert.equal(doc.arr.length, 5);
+      assert.strictEqual(null, doc.arr[4]);
 
-        save(doc, function(err, doc) {
-          assert.ifError(err);
+      doc = await save(doc);
 
-          assert.equal(doc.arr.length, 5);
-          assert.strictEqual(3, doc.arr[0]);
-          assert.strictEqual(1, doc.arr[1].x);
-          assert.strictEqual('yes', doc.arr[2]);
-          assert.ok(Array.isArray(doc.arr[3]));
-          assert.strictEqual(5, doc.arr[3][0]);
-          assert.strictEqual(null, doc.arr[4]);
+      assert.equal(doc.arr.length, 5);
+      assert.strictEqual(3, doc.arr[0]);
+      assert.strictEqual(1, doc.arr[1].x);
+      assert.strictEqual('yes', doc.arr[2]);
+      assert.ok(Array.isArray(doc.arr[3]));
+      assert.strictEqual(5, doc.arr[3][0]);
+      assert.strictEqual(null, doc.arr[4]);
 
-          doc.arr.push(Infinity);
-          assert.equal(doc.arr.length, 6);
-          assert.strictEqual(Infinity, doc.arr[5]);
+      doc.arr.push(Infinity);
+      assert.equal(doc.arr.length, 6);
+      assert.strictEqual(Infinity, doc.arr[5]);
 
-          doc.arr.push(Buffer.alloc(0));
-          assert.equal(doc.arr.length, 7);
-          assert.strictEqual('', doc.arr[6].toString());
+      doc.arr.push(Buffer.alloc(0));
+      assert.equal(doc.arr.length, 7);
+      assert.strictEqual('', doc.arr[6].toString());
 
-          save(doc, function(err, doc) {
-            assert.ifError(err);
-
-            assert.equal(doc.arr.length, 7);
-            assert.strictEqual(3, doc.arr[0]);
-            assert.strictEqual(1, doc.arr[1].x);
-            assert.strictEqual('yes', doc.arr[2]);
-            assert.ok(Array.isArray(doc.arr[3]));
-            assert.strictEqual(5, doc.arr[3][0]);
-            assert.strictEqual(null, doc.arr[4]);
-            assert.strictEqual(Infinity, doc.arr[5]);
-            assert.strictEqual('', doc.arr[6].toString());
-
-            done();
-          });
-        });
-      });
+      doc = await save(doc);
     });
 
-    it('works with sub-docs', function(done) {
+    it('works with sub-docs', async function() {
       const D = db.model('Test', Schema({ arr: [{ name: String }] }));
 
       const m = new D({ arr: [{ name: 'aaron' }, { name: 'moombahton ' }] });
-      save(m, function(err, doc) {
-        assert.ifError(err);
-        assert.equal(doc.arr.length, 2);
-        doc.arr.push({ name: 'Restrepo' });
-        assert.equal(doc.arr.length, 3);
-        assert.equal(doc.arr[2].name, 'Restrepo');
+      let doc = await save(m);
+      assert.equal(doc.arr.length, 2);
+      doc.arr.push({ name: 'Restrepo' });
+      assert.equal(doc.arr.length, 3);
+      assert.equal(doc.arr[2].name, 'Restrepo');
 
-        save(doc, function(err, doc) {
-          assert.ifError(err);
+      doc = await save(doc);
 
-          // validate
-          assert.equal(doc.arr.length, 3);
-          assert.equal(doc.arr[0].name, 'aaron');
-          assert.equal(doc.arr[1].name, 'moombahton ');
-          assert.equal(doc.arr[2].name, 'Restrepo');
+      // validate
+      assert.equal(doc.arr.length, 3);
+      assert.equal(doc.arr[0].name, 'aaron');
+      assert.equal(doc.arr[1].name, 'moombahton ');
+      assert.equal(doc.arr[2].name, 'Restrepo');
 
-          done();
-        });
-      });
     });
 
-    it('applies setters (gh-3032)', function(done) {
+    it('applies setters (gh-3032)', async function() {
       const ST = db.model('Test', Schema({
         arr: [{
           type: String,
@@ -344,95 +367,123 @@ describe('types array', function() {
       }));
 
       const m = new ST({ arr: ['ONE', 'TWO'] });
-      save(m, function(err, doc) {
-        assert.ifError(err);
-        assert.equal(doc.arr.length, 2);
-        doc.arr.push('THREE');
-        assert.strictEqual('one', doc.arr[0]);
-        assert.strictEqual('two', doc.arr[1]);
-        assert.strictEqual('three', doc.arr[2]);
+      let doc = await save(m);
+      assert.equal(doc.arr.length, 2);
+      doc.arr.push('THREE');
+      assert.strictEqual('one', doc.arr[0]);
+      assert.strictEqual('two', doc.arr[1]);
+      assert.strictEqual('three', doc.arr[2]);
 
-        save(doc, function(err, doc) {
-          assert.ifError(err);
-          assert.equal(doc.arr.length, 3);
-          assert.strictEqual('one', doc.arr[0]);
-          assert.strictEqual('two', doc.arr[1]);
-          assert.strictEqual('three', doc.arr[2]);
+      doc = await save(doc);
+      assert.equal(doc.arr.length, 3);
+      assert.strictEqual('one', doc.arr[0]);
+      assert.strictEqual('two', doc.arr[1]);
+      assert.strictEqual('three', doc.arr[2]);
 
-          done();
-        });
-      });
+    });
+
+    it('keeps earlier pushed values when push() is called again with $each (gh-16618)', async function() {
+      const Test = db.model('Test', Schema({ nums: [Number] }));
+
+      const doc = await Test.create({ nums: [1, 2] });
+      doc.nums.push(3);
+      doc.nums.push({ $each: [4] });
+      doc.nums.push({ $each: [5, 6] });
+      assert.deepStrictEqual(doc.nums.$__getAtomics(), [['$push', { $each: [3, 4, 5, 6] }]]);
+      await doc.save();
+
+      const raw = await Test.collection.findOne({ _id: doc._id });
+      assert.deepStrictEqual(raw.nums, [1, 2, 3, 4, 5, 6]);
+    });
+
+    it('keeps earlier pushed subdocs when push() is called again with $each (gh-16618)', async function() {
+      const Test = db.model('Test', Schema({ docs: [{ n: Number }] }));
+
+      const doc = await Test.create({ docs: [{ n: 1 }, { n: 2 }] });
+      doc.docs.push({ n: 3 });
+      doc.docs.push({ $each: [{ n: 4 }] });
+      await doc.save();
+
+      const raw = await Test.collection.findOne({ _id: doc._id });
+      assert.deepStrictEqual(raw.docs.map(d => d.n), [1, 2, 3, 4]);
+    });
+
+    it('saves the whole array when two pushes cannot share one $push (gh-16618)', async function() {
+      const Test = db.model('Test', Schema({ nums: [Number] }));
+
+      const doc = await Test.create({ nums: [1, 2] });
+      doc.nums.push({ $each: [-1], $position: 0 });
+      doc.nums.push({ $each: [0], $position: 0 });
+      assert.deepStrictEqual(doc.nums.$__getAtomics(), [['$set', [0, -1, 1, 2]]]);
+      await doc.save();
+
+      let raw = await Test.collection.findOne({ _id: doc._id });
+      assert.deepStrictEqual(raw.nums, [0, -1, 1, 2]);
+
+      doc.nums.push({ $each: [-2], $position: 0 });
+      doc.nums.push(3);
+      assert.deepStrictEqual(doc.nums.$__getAtomics(), [['$set', [-2, 0, -1, 1, 2, 3]]]);
+      await doc.save();
+
+      raw = await Test.collection.findOne({ _id: doc._id });
+      assert.deepStrictEqual(raw.nums, [-2, 0, -1, 1, 2, 3]);
+
+      doc.nums.push(4);
+      doc.nums.push({ $each: [5], $slice: 10 });
+      assert.deepStrictEqual(doc.nums.$__getAtomics(), [['$set', [-2, 0, -1, 1, 2, 3, 4, 5]]]);
+      await doc.save();
+
+      raw = await Test.collection.findOne({ _id: doc._id });
+      assert.deepStrictEqual(raw.nums, [-2, 0, -1, 1, 2, 3, 4, 5]);
     });
   });
 
   describe('splice()', function() {
-    it('works', function(done) {
+    it('works', async function() {
       const schema = new Schema({ numbers: [Number] });
       const A = db.model('Test', schema);
 
       const a = new A({ numbers: [4, 5, 6, 7] });
-      a.save(function(err) {
-        assert.ifError(err);
-        A.findById(a._id, function(err, doc) {
-          assert.ifError(err);
-          const removed = doc.numbers.splice(1, 1, '10');
-          assert.deepEqual(removed, [5]);
-          assert.equal(typeof doc.numbers[1], 'number');
-          assert.deepStrictEqual(doc.numbers.toObject(), [4, 10, 6, 7]);
-          doc.save(function(err) {
-            assert.ifError(err);
-            A.findById(a._id, function(err, doc) {
-              assert.ifError(err);
-              assert.deepStrictEqual(doc.numbers.toObject(), [4, 10, 6, 7]);
-
-              A.collection.drop(function(err) {
-                assert.ifError(err);
-                done();
-              });
-            });
-          });
-        });
-      });
+      await a.save();
+      let doc = await A.findById(a._id);
+      const removed = doc.numbers.splice(1, 1, '10');
+      assert.deepEqual(removed, [5]);
+      assert.equal(typeof doc.numbers[1], 'number');
+      assert.deepStrictEqual(doc.numbers.toObject(), [4, 10, 6, 7]);
+      await doc.save();
+      doc = await A.findById(a._id);
+      assert.deepStrictEqual(doc.numbers.toObject(), [4, 10, 6, 7]);
     });
 
-    it('on embedded docs', function(done) {
+    it('on embedded docs', async function() {
       const schema = new Schema({ types: [new Schema({ type: String })] });
       const A = db.model('Test', schema);
 
       const a = new A({ types: [{ type: 'bird' }, { type: 'boy' }, { type: 'frog' }, { type: 'cloud' }] });
-      a.save(function(err) {
-        assert.ifError(err);
-        A.findById(a._id, function(err, doc) {
-          assert.ifError(err);
+      await a.save();
+      let doc = await A.findById(a._id);
 
-          doc.types.$pop();
+      doc.types.$pop();
 
-          const removed = doc.types.splice(1, 1);
-          assert.equal(removed.length, 1);
-          assert.equal(removed[0].type, 'boy');
+      const removed = doc.types.splice(1, 1);
+      assert.equal(removed.length, 1);
+      assert.equal(removed[0].type, 'boy');
 
-          const obj = doc.types.toObject();
-          assert.equal(obj[0].type, 'bird');
-          assert.equal(obj[1].type, 'frog');
+      let obj = doc.types.toObject();
+      assert.equal(obj[0].type, 'bird');
+      assert.equal(obj[1].type, 'frog');
 
-          doc.save(function(err) {
-            assert.ifError(err);
-            A.findById(a._id, function(err, doc) {
-              assert.ifError(err);
+      await doc.save();
+      doc = await A.findById(a._id);
 
-              const obj = doc.types.toObject();
-              assert.equal(obj[0].type, 'bird');
-              assert.equal(obj[1].type, 'frog');
-              done();
-            });
-          });
-        });
-      });
+      obj = doc.types.toObject();
+      assert.equal(obj[0].type, 'bird');
+      assert.equal(obj[1].type, 'frog');
     });
   });
 
   describe('unshift()', function() {
-    it('works', function(done) {
+    it('works', async function() {
       const schema = new Schema({
         types: [new Schema({ type: String })],
         nums: [Number],
@@ -446,72 +497,64 @@ describe('types array', function() {
         strs: 'one two three'.split(' ')
       });
 
-      a.save(function(err) {
-        assert.ifError(err);
-        A.findById(a._id, function(err, doc) {
-          assert.ifError(err);
+      await a.save();
+      let doc = await A.findById(a._id);
 
-          const tlen = doc.types.unshift({ type: 'tree' });
-          const nlen = doc.nums.unshift(0);
-          const slen = doc.strs.unshift('zero');
+      const tlen = doc.types.unshift({ type: 'tree' });
+      const nlen = doc.nums.unshift(0);
+      const slen = doc.strs.unshift('zero');
 
-          assert.equal(tlen, 5);
-          assert.equal(nlen, 4);
-          assert.equal(slen, 4);
+      assert.equal(tlen, 5);
+      assert.equal(nlen, 4);
+      assert.equal(slen, 4);
 
-          doc.types.push({ type: 'worm' });
-          let obj = doc.types.toObject();
-          assert.equal(obj[0].type, 'tree');
-          assert.equal(obj[1].type, 'bird');
-          assert.equal(obj[2].type, 'boy');
-          assert.equal(obj[3].type, 'frog');
-          assert.equal(obj[4].type, 'cloud');
-          assert.equal(obj[5].type, 'worm');
+      doc.types.push({ type: 'worm' });
+      let obj = doc.types.toObject();
+      assert.equal(obj[0].type, 'tree');
+      assert.equal(obj[1].type, 'bird');
+      assert.equal(obj[2].type, 'boy');
+      assert.equal(obj[3].type, 'frog');
+      assert.equal(obj[4].type, 'cloud');
+      assert.equal(obj[5].type, 'worm');
 
-          obj = doc.nums.toObject();
-          assert.equal(obj[0].valueOf(), 0);
-          assert.equal(obj[1].valueOf(), 1);
-          assert.equal(obj[2].valueOf(), 2);
-          assert.equal(obj[3].valueOf(), 3);
+      obj = doc.nums.toObject();
+      assert.equal(obj[0].valueOf(), 0);
+      assert.equal(obj[1].valueOf(), 1);
+      assert.equal(obj[2].valueOf(), 2);
+      assert.equal(obj[3].valueOf(), 3);
 
-          obj = doc.strs.toObject();
-          assert.equal(obj[0], 'zero');
-          assert.equal(obj[1], 'one');
-          assert.equal(obj[2], 'two');
-          assert.equal(obj[3], 'three');
+      obj = doc.strs.toObject();
+      assert.equal(obj[0], 'zero');
+      assert.equal(obj[1], 'one');
+      assert.equal(obj[2], 'two');
+      assert.equal(obj[3], 'three');
 
-          doc.save(function(err) {
-            assert.ifError(err);
-            A.findById(a._id, function(err, doc) {
-              assert.ifError(err);
+      await doc.save();
+      doc = await A.findById(a._id);
 
-              let obj = doc.types.toObject();
-              assert.equal(obj[0].type, 'tree');
-              assert.equal(obj[1].type, 'bird');
-              assert.equal(obj[2].type, 'boy');
-              assert.equal(obj[3].type, 'frog');
-              assert.equal(obj[4].type, 'cloud');
-              assert.equal(obj[5].type, 'worm');
+      obj = doc.types.toObject();
+      assert.equal(obj[0].type, 'tree');
+      assert.equal(obj[1].type, 'bird');
+      assert.equal(obj[2].type, 'boy');
+      assert.equal(obj[3].type, 'frog');
+      assert.equal(obj[4].type, 'cloud');
+      assert.equal(obj[5].type, 'worm');
 
-              obj = doc.nums.toObject();
-              assert.equal(obj[0].valueOf(), 0);
-              assert.equal(obj[1].valueOf(), 1);
-              assert.equal(obj[2].valueOf(), 2);
-              assert.equal(obj[3].valueOf(), 3);
+      obj = doc.nums.toObject();
+      assert.equal(obj[0].valueOf(), 0);
+      assert.equal(obj[1].valueOf(), 1);
+      assert.equal(obj[2].valueOf(), 2);
+      assert.equal(obj[3].valueOf(), 3);
 
-              obj = doc.strs.toObject();
-              assert.equal(obj[0], 'zero');
-              assert.equal(obj[1], 'one');
-              assert.equal(obj[2], 'two');
-              assert.equal(obj[3], 'three');
-              done();
-            });
-          });
-        });
-      });
+      obj = doc.strs.toObject();
+      assert.equal(obj[0], 'zero');
+      assert.equal(obj[1], 'one');
+      assert.equal(obj[2], 'two');
+      assert.equal(obj[3], 'three');
+
     });
 
-    it('applies setters (gh-3032)', function(done) {
+    it('applies setters (gh-3032)', async function() {
       const ST = db.model('Test', Schema({
         arr: [{
           type: String,
@@ -519,29 +562,25 @@ describe('types array', function() {
         }]
       }));
       const m = new ST({ arr: ['ONE', 'TWO'] });
-      m.save(function(err, doc) {
-        assert.ifError(err);
-        assert.equal(doc.arr.length, 2);
-        doc.arr.unshift('THREE');
-        assert.strictEqual('three', doc.arr[0]);
-        assert.strictEqual('one', doc.arr[1]);
-        assert.strictEqual('two', doc.arr[2]);
+      const doc = await m.save();
+      assert.equal(doc.arr.length, 2);
+      doc.arr.unshift('THREE');
+      assert.strictEqual('three', doc.arr[0]);
+      assert.strictEqual('one', doc.arr[1]);
+      assert.strictEqual('two', doc.arr[2]);
 
-        doc.save(function(err, doc) {
-          assert.ifError(err);
-          assert.equal(doc.arr.length, 3);
-          assert.strictEqual('three', doc.arr[0]);
-          assert.strictEqual('one', doc.arr[1]);
-          assert.strictEqual('two', doc.arr[2]);
+      await doc.save();
+      assert.equal(doc.arr.length, 3);
+      assert.strictEqual('three', doc.arr[0]);
+      assert.strictEqual('one', doc.arr[1]);
+      assert.strictEqual('two', doc.arr[2]);
 
-          done();
-        });
-      });
+
     });
   });
 
   describe('shift()', function() {
-    it('works', function(done) {
+    it('works', async function() {
       const schema = new Schema({
         types: [new Schema({ type: String })],
         nums: [Number],
@@ -556,102 +595,83 @@ describe('types array', function() {
         strs: 'one two three'.split(' ')
       });
 
-      a.save(function(err) {
-        assert.ifError(err);
-        A.findById(a._id, function(err, doc) {
-          assert.ifError(err);
+      await a.save();
+      let doc = await A.findById(a._id);
 
-          const t = doc.types.shift();
-          const n = doc.nums.shift();
-          const s = doc.strs.shift();
+      const t = doc.types.shift();
+      const n = doc.nums.shift();
+      const s = doc.strs.shift();
 
-          assert.equal(t.type, 'bird');
-          assert.equal(n, 1);
-          assert.equal(s, 'one');
+      assert.equal(t.type, 'bird');
+      assert.equal(n, 1);
+      assert.equal(s, 'one');
 
-          let obj = doc.types.toObject();
-          assert.equal(obj[0].type, 'boy');
-          assert.equal(obj[1].type, 'frog');
-          assert.equal(obj[2].type, 'cloud');
+      let obj = doc.types.toObject();
+      assert.equal(obj[0].type, 'boy');
+      assert.equal(obj[1].type, 'frog');
+      assert.equal(obj[2].type, 'cloud');
 
-          doc.nums.push(4);
-          obj = doc.nums.toObject();
-          assert.equal(obj[0].valueOf(), 2);
-          assert.equal(obj[1].valueOf(), 3);
-          assert.equal(obj[2].valueOf(), 4);
+      doc.nums.push(4);
+      obj = doc.nums.toObject();
+      assert.equal(obj[0].valueOf(), 2);
+      assert.equal(obj[1].valueOf(), 3);
+      assert.equal(obj[2].valueOf(), 4);
 
-          obj = doc.strs.toObject();
-          assert.equal(obj[0], 'two');
-          assert.equal(obj[1], 'three');
+      obj = doc.strs.toObject();
+      assert.equal(obj[0], 'two');
+      assert.equal(obj[1], 'three');
 
-          doc.save(function(err) {
-            assert.ifError(err);
-            A.findById(a._id, function(err, doc) {
-              assert.ifError(err);
+      await doc.save();
+      doc = await A.findById(a._id);
 
-              let obj = doc.types.toObject();
-              assert.equal(obj[0].type, 'boy');
-              assert.equal(obj[1].type, 'frog');
-              assert.equal(obj[2].type, 'cloud');
+      obj = doc.types.toObject();
+      assert.equal(obj[0].type, 'boy');
+      assert.equal(obj[1].type, 'frog');
+      assert.equal(obj[2].type, 'cloud');
 
-              obj = doc.nums.toObject();
-              assert.equal(obj[0].valueOf(), 2);
-              assert.equal(obj[1].valueOf(), 3);
-              assert.equal(obj[2].valueOf(), 4);
+      obj = doc.nums.toObject();
+      assert.equal(obj[0].valueOf(), 2);
+      assert.equal(obj[1].valueOf(), 3);
+      assert.equal(obj[2].valueOf(), 4);
 
-              obj = doc.strs.toObject();
-              assert.equal(obj[0], 'two');
-              assert.equal(obj[1], 'three');
-              done();
-            });
-          });
-        });
-      });
+      obj = doc.strs.toObject();
+      assert.equal(obj[0], 'two');
+      assert.equal(obj[1], 'three');
+
     });
   });
 
   describe('$shift', function() {
-    it('works', function(done) {
+    it('works', async function() {
       // atomic shift uses $pop -1
       const painting = new Schema({ colors: [] });
       const Painting = db.model('Test', painting);
       const p = new Painting({ colors: ['blue', 'green', 'yellow'] });
-      p.save(function(err) {
-        assert.ifError(err);
+      await p.save();
 
-        Painting.findById(p, function(err, doc) {
-          assert.ifError(err);
-          assert.equal(doc.colors.length, 3);
-          let color = doc.colors.$shift();
-          assert.equal(doc.colors.length, 2);
-          assert.equal(color, 'blue');
-          // MongoDB pop command can only be called once per save, each
-          // time only removing one element.
-          color = doc.colors.$shift();
-          assert.equal(color, undefined);
-          assert.equal(doc.colors.length, 2);
-          doc.save(function(err) {
-            assert.equal(err, null);
-            const color = doc.colors.$shift();
-            assert.equal(doc.colors.length, 1);
-            assert.equal(color, 'green');
-            doc.save(function(err) {
-              assert.equal(err, null);
-              Painting.findById(doc, function(err, doc) {
-                assert.ifError(err);
-                assert.equal(doc.colors.length, 1);
-                assert.equal(doc.colors[0], 'yellow');
-                done();
-              });
-            });
-          });
-        });
-      });
+      let doc = await Painting.findById(p);
+      assert.equal(doc.colors.length, 3);
+      let color = doc.colors.$shift();
+      assert.equal(doc.colors.length, 2);
+      assert.equal(color, 'blue');
+      // MongoDB pop command can only be called once per save, each
+      // time only removing one element.
+      color = doc.colors.$shift();
+      assert.equal(color, undefined);
+      assert.equal(doc.colors.length, 2);
+      await doc.save();
+      color = doc.colors.$shift();
+      assert.equal(doc.colors.length, 1);
+      assert.equal(color, 'green');
+      await doc.save();
+      doc = await Painting.findById(doc);
+      assert.equal(doc.colors.length, 1);
+      assert.equal(doc.colors[0], 'yellow');
     });
   });
 
   describe('pop()', function() {
-    it('works', function(done) {
+    it('works', async function() {
       const schema = new Schema({
         types: [new Schema({ type: String })],
         nums: [Number],
@@ -666,62 +686,54 @@ describe('types array', function() {
         strs: 'one two three'.split(' ')
       });
 
-      a.save(function(err) {
-        assert.ifError(err);
-        A.findById(a._id, function(err, doc) {
-          assert.ifError(err);
+      await a.save();
+      let doc = await A.findById(a._id);
 
-          const t = doc.types.pop();
-          const n = doc.nums.pop();
-          const s = doc.strs.pop();
+      const t = doc.types.pop();
+      const n = doc.nums.pop();
+      const s = doc.strs.pop();
 
-          assert.equal(t.type, 'cloud');
-          assert.equal(n, 3);
-          assert.equal(s, 'three');
+      assert.equal(t.type, 'cloud');
+      assert.equal(n, 3);
+      assert.equal(s, 'three');
 
-          let obj = doc.types.toObject();
-          assert.equal(obj[0].type, 'bird');
-          assert.equal(obj[1].type, 'boy');
-          assert.equal(obj[2].type, 'frog');
+      let obj = doc.types.toObject();
+      assert.equal(obj[0].type, 'bird');
+      assert.equal(obj[1].type, 'boy');
+      assert.equal(obj[2].type, 'frog');
 
-          doc.nums.push(4);
-          obj = doc.nums.toObject();
-          assert.equal(obj[0].valueOf(), 1);
-          assert.equal(obj[1].valueOf(), 2);
-          assert.equal(obj[2].valueOf(), 4);
+      doc.nums.push(4);
+      obj = doc.nums.toObject();
+      assert.equal(obj[0].valueOf(), 1);
+      assert.equal(obj[1].valueOf(), 2);
+      assert.equal(obj[2].valueOf(), 4);
 
-          obj = doc.strs.toObject();
-          assert.equal(obj[0], 'one');
-          assert.equal(obj[1], 'two');
+      obj = doc.strs.toObject();
+      assert.equal(obj[0], 'one');
+      assert.equal(obj[1], 'two');
 
-          doc.save(function(err) {
-            assert.ifError(err);
-            A.findById(a._id, function(err, doc) {
-              assert.ifError(err);
+      await doc.save();
+      doc = await A.findById(a._id);
 
-              let obj = doc.types.toObject();
-              assert.equal(obj[0].type, 'bird');
-              assert.equal(obj[1].type, 'boy');
-              assert.equal(obj[2].type, 'frog');
+      obj = doc.types.toObject();
+      assert.equal(obj[0].type, 'bird');
+      assert.equal(obj[1].type, 'boy');
+      assert.equal(obj[2].type, 'frog');
 
-              obj = doc.nums.toObject();
-              assert.equal(obj[0].valueOf(), 1);
-              assert.equal(obj[1].valueOf(), 2);
-              assert.equal(obj[2].valueOf(), 4);
+      obj = doc.nums.toObject();
+      assert.equal(obj[0].valueOf(), 1);
+      assert.equal(obj[1].valueOf(), 2);
+      assert.equal(obj[2].valueOf(), 4);
 
-              obj = doc.strs.toObject();
-              assert.equal(obj[0], 'one');
-              assert.equal(obj[1], 'two');
-              done();
-            });
-          });
-        });
-      });
+      obj = doc.strs.toObject();
+      assert.equal(obj[0], 'one');
+      assert.equal(obj[1], 'two');
+
     });
   });
 
   describe('pull()', function() {
-    it('works', function(done) {
+    it('works', async function() {
       const catschema = new Schema({ name: String });
       const Cat = db.model('Cat', catschema);
       const schema = new Schema({
@@ -729,25 +741,115 @@ describe('types array', function() {
       });
       const A = db.model('Test', schema);
       const cat = new Cat({ name: 'peanut' });
-      cat.save(function(err) {
-        assert.ifError(err);
+      await cat.save();
 
-        const a = new A({ a: [cat._id] });
-        a.save(function(err) {
-          assert.ifError(err);
+      const a = new A({ a: [cat._id] });
+      await a.save();
 
-          A.findById(a, function(err, doc) {
-            assert.ifError(err);
-            assert.equal(doc.a.length, 1);
-            doc.a.pull(cat.id);
-            assert.equal(doc.a.length, 0);
-            done();
-          });
-        });
-      });
+      const doc = await A.findById(a);
+      assert.equal(doc.a.length, 1);
+      doc.a.pull(cat.id);
+      assert.equal(doc.a.length, 0);
+
+      assert.ok(doc.getChanges().$pullAll.a);
     });
 
-    it('handles pulling with no _id (gh-3341)', function(done) {
+    it('removes dates that are equal but not the same instance', async function() {
+      const Test = db.model('Test', new Schema({ dates: [Date] }));
+      const { _id } = await Test.create({
+        dates: [new Date('2026-01-01'), new Date('2026-02-01')]
+      });
+
+      const doc = await Test.findById(_id);
+      doc.dates.pull(new Date('2026-01-01'));
+      assert.deepStrictEqual(doc.dates.map(d => d.toISOString()), ['2026-02-01T00:00:00.000Z']);
+
+      // Mixing pull() and push() saves the whole array with $set, so a date
+      // that pull() left behind would be written back.
+      doc.dates.push(new Date('2026-03-01'));
+      await doc.save();
+
+      const { dates } = await Test.findById(_id).lean();
+      assert.deepStrictEqual(dates.map(d => d.toISOString()), [
+        '2026-02-01T00:00:00.000Z',
+        '2026-03-01T00:00:00.000Z'
+      ]);
+    });
+
+    it('removes UUIDs that are equal but not the same instance', async function() {
+      const Test = db.model('Test', new Schema({ ids: ['UUID'] }));
+      const uuid1 = '0a1b2c3d-0000-4000-8000-000000000001';
+      const uuid2 = '0a1b2c3d-0000-4000-8000-000000000002';
+      const uuid3 = '0a1b2c3d-0000-4000-8000-000000000003';
+      const { _id } = await Test.create({ ids: [uuid1, uuid2] });
+
+      const doc = await Test.findById(_id);
+      doc.ids.pull(uuid1);
+      assert.deepStrictEqual(doc.ids.map(id => id.toString()), [uuid2]);
+
+      // Mixing pull() and push() saves the whole array with $set, so a UUID
+      // that pull() left behind would be written back.
+      doc.ids.push(uuid3);
+      await doc.save();
+
+      const { ids } = await Test.findById(_id);
+      assert.deepStrictEqual(ids.map(id => id.toString()), [uuid2, uuid3]);
+    });
+
+    it('removes Decimal128, Double and Buffer values that are equal but not the same instance', async function() {
+      const Test = db.model('Test', new Schema({
+        decimals: [Schema.Types.Decimal128],
+        doubles: [Schema.Types.Double],
+        buffers: [Buffer]
+      }));
+      const { _id } = await Test.create({
+        decimals: ['1.50', '2.5'],
+        doubles: [1.5, 2.5],
+        buffers: [Buffer.from([1]), Buffer.from([2])]
+      });
+
+      const doc = await Test.findById(_id);
+      doc.decimals.pull('1.5');
+      doc.doubles.pull(1.5);
+      doc.buffers.pull(Buffer.from([1]));
+      assert.deepStrictEqual(doc.decimals.map(v => v.toString()), ['2.5']);
+      assert.deepStrictEqual(doc.doubles.map(v => v.valueOf()), [2.5]);
+      assert.deepStrictEqual(doc.buffers.map(v => v.toString('hex')), ['02']);
+
+      // Mixing pull() and push() saves the whole array with $set, so a value
+      // that pull() left behind would be written back.
+      doc.decimals.push('3.5');
+      doc.doubles.push(3.5);
+      doc.buffers.push(Buffer.from([3]));
+      await doc.save();
+
+      const saved = await Test.findById(_id);
+      assert.deepStrictEqual(saved.decimals.map(v => v.toString()), ['2.5', '3.5']);
+      assert.deepStrictEqual(saved.doubles.map(v => v.valueOf()), [2.5, 3.5]);
+      assert.deepStrictEqual(saved.buffers.map(v => v.toString('hex')), ['02', '03']);
+    });
+
+    it('registers $pull atomic if pulling from middle (gh-14502)', async function() {
+      const schema = new Schema({
+        a: [{ type: Schema.ObjectId, ref: 'Cat' }]
+      });
+      const A = db.model('Test', schema);
+
+      const oid1 = new mongoose.Types.ObjectId();
+      const oid2 = new mongoose.Types.ObjectId();
+      const oid3 = new mongoose.Types.ObjectId();
+      const a = new A({ a: [oid1, oid2, oid3] });
+      await a.save();
+
+      const doc = await A.findById(a);
+      assert.equal(doc.a.length, 3);
+      doc.a.pull(oid2);
+      assert.equal(doc.a.length, 2);
+
+      assert.ok(doc.getChanges().$pullAll.a);
+    });
+
+    it('handles pulling with no _id (gh-3341)', async function() {
       const personSchema = new Schema({
         name: String,
         role: String
@@ -759,7 +861,7 @@ describe('types array', function() {
 
       const Band = db.model('Test', bandSchema);
 
-      const gnr = new Band({
+      let gnr = new Band({
         name: 'Guns N\' Roses',
         members: [
           { name: 'Axl', role: 'Lead Singer' },
@@ -770,30 +872,24 @@ describe('types array', function() {
         ]
       });
 
-      gnr.save(function(error) {
-        assert.ifError(error);
-        gnr.members.pull({ name: 'Slash', role: 'Guitar' });
-        gnr.save(function(error) {
-          assert.ifError(error);
-          assert.equal(gnr.members.length, 4);
-          assert.equal(gnr.members[0].name, 'Axl');
-          assert.equal(gnr.members[1].name, 'Izzy');
-          assert.equal(gnr.members[2].name, 'Duff');
-          assert.equal(gnr.members[3].name, 'Adler');
-          Band.findById(gnr._id, function(error, gnr) {
-            assert.ifError(error);
-            assert.equal(gnr.members.length, 4);
-            assert.equal(gnr.members[0].name, 'Axl');
-            assert.equal(gnr.members[1].name, 'Izzy');
-            assert.equal(gnr.members[2].name, 'Duff');
-            assert.equal(gnr.members[3].name, 'Adler');
-            done();
-          });
-        });
-      });
+      await gnr.save();
+      gnr.members.pull({ name: 'Slash', role: 'Guitar' });
+      await gnr.save();
+      assert.equal(gnr.members.length, 4);
+      assert.equal(gnr.members[0].name, 'Axl');
+      assert.equal(gnr.members[1].name, 'Izzy');
+      assert.equal(gnr.members[2].name, 'Duff');
+      assert.equal(gnr.members[3].name, 'Adler');
+      gnr = await Band.findById(gnr._id);
+      assert.equal(gnr.members.length, 4);
+      assert.equal(gnr.members[0].name, 'Axl');
+      assert.equal(gnr.members[1].name, 'Izzy');
+      assert.equal(gnr.members[2].name, 'Duff');
+      assert.equal(gnr.members[3].name, 'Adler');
+
     });
 
-    it('properly works with undefined', function(done) {
+    it('properly works with undefined', async function() {
       const catschema = new Schema({ name: String, colors: [{ hex: String }] });
       const Cat = db.model('Test', catschema);
 
@@ -801,26 +897,19 @@ describe('types array', function() {
         { hex: '#FFF' }, { hex: '#000' }, null
       ] });
 
-      cat.save(function(err) {
-        assert.ifError(err);
+      await cat.save();
 
-        cat.colors.pull(undefined); // converted to null (as mongodb does)
-        assert.equal(cat.colors.length, 2);
-        assert.equal(cat.colors[0].hex, '#FFF');
-        assert.equal(cat.colors[1].hex, '#000');
+      cat.colors.pull(undefined); // converted to null (as mongodb does)
+      assert.equal(cat.colors.length, 2);
+      assert.equal(cat.colors[0].hex, '#FFF');
+      assert.equal(cat.colors[1].hex, '#000');
 
-        cat.save(function(err) {
-          assert.ifError(err);
+      await cat.save();
 
-          Cat.findById(cat._id, function(err, doc) {
-            assert.ifError(err);
-            assert.equal(doc.colors.length, 2);
-            assert.equal(doc.colors[0].hex, '#FFF');
-            assert.equal(doc.colors[1].hex, '#000');
-            done();
-          });
-        });
-      });
+      const doc = await Cat.findById(cat._id);
+      assert.equal(doc.colors.length, 2);
+      assert.equal(doc.colors[0].hex, '#FFF');
+      assert.equal(doc.colors[1].hex, '#000');
     });
 
     it('avoids adding default paths to query filter (gh-12294)', async function() {
@@ -875,47 +964,35 @@ describe('types array', function() {
   });
 
   describe('$pop()', function() {
-    it('works', function(done) {
+    it('works', async function() {
       const painting = new Schema({ colors: [] });
       const Painting = db.model('Test', painting);
       const p = new Painting({ colors: ['blue', 'green', 'yellow'] });
-      p.save(function(err) {
-        assert.ifError(err);
-
-        Painting.findById(p, function(err, doc) {
-          assert.ifError(err);
-          assert.equal(doc.colors.length, 3);
-          let color = doc.colors.$pop();
-          assert.equal(doc.colors.length, 2);
-          assert.equal(color, 'yellow');
-          // MongoDB pop command can only be called once per save, each
-          // time only removing one element.
-          color = doc.colors.$pop();
-          assert.equal(color, undefined);
-          assert.equal(doc.colors.length, 2);
-          assert.ok(!('$set' in doc.colors.$atomics()), 'invalid $atomic op used');
-          doc.save(function(err) {
-            assert.equal(err, null);
-            const color = doc.colors.$pop();
-            assert.equal(doc.colors.length, 1);
-            assert.equal(color, 'green');
-            doc.save(function(err) {
-              assert.equal(err, null);
-              Painting.findById(doc, function(err, doc) {
-                assert.strictEqual(null, err);
-                assert.equal(doc.colors.length, 1);
-                assert.equal(doc.colors[0], 'blue');
-                done();
-              });
-            });
-          });
-        });
-      });
+      await p.save();
+      let doc = await Painting.findById(p);
+      assert.equal(doc.colors.length, 3);
+      let color = doc.colors.$pop();
+      assert.equal(doc.colors.length, 2);
+      assert.equal(color, 'yellow');
+      // MongoDB pop command can only be called once per save, each
+      // time only removing one element.
+      color = doc.colors.$pop();
+      assert.equal(color, undefined);
+      assert.equal(doc.colors.length, 2);
+      assert.ok(!('$set' in doc.colors.$atomics()), 'invalid $atomic op used');
+      await doc.save();
+      color = doc.colors.$pop();
+      assert.equal(doc.colors.length, 1);
+      assert.equal(color, 'green');
+      await doc.save();
+      doc = await Painting.findById(doc);
+      assert.equal(doc.colors.length, 1);
+      assert.equal(doc.colors[0], 'blue');
     });
   });
 
   describe('addToSet()', function() {
-    it('works', function(done) {
+    it('works', async function() {
       const e = new Schema({ name: String, arr: [] });
       const schema = new Schema({
         num: [Number],
@@ -926,7 +1003,7 @@ describe('types array', function() {
       });
 
       const M = db.model('Test', schema);
-      const m = new M();
+      let m = new M();
 
       m.num.push(1, 2, 3);
       m.str.push('one', 'two', 'tres');
@@ -965,193 +1042,180 @@ describe('types array', function() {
       m.date.addToSet(d3);
       assert.equal(m.date.length, 3);
 
-      m.save(function(err) {
-        assert.ifError(err);
-        M.findById(m, function(err, m) {
-          assert.ifError(err);
+      await m.save();
+      m = await M.findById(m);
 
-          assert.equal(m.num.length, 5);
-          assert.ok(~m.num.indexOf(1));
-          assert.ok(~m.num.indexOf(2));
-          assert.ok(~m.num.indexOf(3));
-          assert.ok(~m.num.indexOf(4));
-          assert.ok(~m.num.indexOf(5));
+      assert.equal(m.num.length, 5);
+      assert.ok(~m.num.indexOf(1));
+      assert.ok(~m.num.indexOf(2));
+      assert.ok(~m.num.indexOf(3));
+      assert.ok(~m.num.indexOf(4));
+      assert.ok(~m.num.indexOf(5));
 
-          assert.equal(m.str.length, 5);
-          assert.ok(~m.str.indexOf('one'));
-          assert.ok(~m.str.indexOf('two'));
-          assert.ok(~m.str.indexOf('tres'));
-          assert.ok(~m.str.indexOf('four'));
-          assert.ok(~m.str.indexOf('five'));
+      assert.equal(m.str.length, 5);
+      assert.ok(~m.str.indexOf('one'));
+      assert.ok(~m.str.indexOf('two'));
+      assert.ok(~m.str.indexOf('tres'));
+      assert.ok(~m.str.indexOf('four'));
+      assert.ok(~m.str.indexOf('five'));
 
-          assert.equal(m.id.length, 3);
-          assert.ok(~m.id.indexOf(id1));
-          assert.ok(~m.id.indexOf(id2));
-          assert.ok(~m.id.indexOf(id3));
+      assert.equal(m.id.length, 3);
+      assert.ok(m.id.find(id => id.toString() === id1.toString()));
+      assert.ok(m.id.find(id => id.toString() === id2.toString()));
+      assert.ok(m.id.find(id => id.toString() === id3.toString()));
 
-          assert.equal(m.date.length, 3);
-          assert.ok(~m.date.indexOf(d1.toString()));
-          assert.ok(~m.date.indexOf(d2.toString()));
-          assert.ok(~m.date.indexOf(d3.toString()));
+      assert.equal(m.date.length, 3);
+      assert.ok(~m.date.indexOf(d1.toString()));
+      assert.ok(~m.date.indexOf(d2.toString()));
+      assert.ok(~m.date.indexOf(d3.toString()));
 
-          assert.equal(m.doc.length, 3);
-          assert.ok(m.doc.some(function(v) {
-            return v.name === 'Waltz';
-          }));
-          assert.ok(m.doc.some(function(v) {
-            return v.name === 'Dubstep';
-          }));
-          assert.ok(m.doc.some(function(v) {
-            return v.name === 'Polka';
-          }));
+      assert.equal(m.doc.length, 3);
+      assert.ok(m.doc.some(function(v) {
+        return v.name === 'Waltz';
+      }));
+      assert.ok(m.doc.some(function(v) {
+        return v.name === 'Dubstep';
+      }));
+      assert.ok(m.doc.some(function(v) {
+        return v.name === 'Polka';
+      }));
 
-          // test single $addToSet
-          m.num.addToSet(3, 4, 5, 6);
-          assert.equal(m.num.length, 6);
-          m.str.addToSet('four', 'five', 'two', 'six');
-          assert.equal(m.str.length, 6);
-          m.id.addToSet(id2, id3, id4);
-          assert.equal(m.id.length, 4);
+      // test single $addToSet
+      m.num.addToSet(3, 4, 5, 6);
+      assert.equal(m.num.length, 6);
+      m.str.addToSet('four', 'five', 'two', 'six');
+      assert.equal(m.str.length, 6);
+      m.id.addToSet(id2, id3, id4);
+      assert.equal(m.id.length, 4);
 
-          m.date.addToSet(d1, d3, d4);
-          assert.equal(m.date.length, 4);
+      m.date.addToSet(d1, d3, d4);
+      assert.equal(m.date.length, 4);
 
-          m.doc.addToSet(m.doc[0], { name: '8bit' });
-          assert.equal(m.doc.length, 4);
+      m.doc.addToSet(m.doc[0], { name: '8bit' });
+      assert.equal(m.doc.length, 4);
 
-          m.save(function(err) {
-            assert.ifError(err);
+      await m.save();
 
-            M.findById(m, function(err, m) {
-              assert.ifError(err);
+      m = await M.findById(m);
 
-              assert.equal(m.num.length, 6);
-              assert.ok(~m.num.indexOf(1));
-              assert.ok(~m.num.indexOf(2));
-              assert.ok(~m.num.indexOf(3));
-              assert.ok(~m.num.indexOf(4));
-              assert.ok(~m.num.indexOf(5));
-              assert.ok(~m.num.indexOf(6));
+      assert.equal(m.num.length, 6);
+      assert.ok(~m.num.indexOf(1));
+      assert.ok(~m.num.indexOf(2));
+      assert.ok(~m.num.indexOf(3));
+      assert.ok(~m.num.indexOf(4));
+      assert.ok(~m.num.indexOf(5));
+      assert.ok(~m.num.indexOf(6));
 
-              assert.equal(m.str.length, 6);
-              assert.ok(~m.str.indexOf('one'));
-              assert.ok(~m.str.indexOf('two'));
-              assert.ok(~m.str.indexOf('tres'));
-              assert.ok(~m.str.indexOf('four'));
-              assert.ok(~m.str.indexOf('five'));
-              assert.ok(~m.str.indexOf('six'));
+      assert.equal(m.str.length, 6);
+      assert.ok(~m.str.indexOf('one'));
+      assert.ok(~m.str.indexOf('two'));
+      assert.ok(~m.str.indexOf('tres'));
+      assert.ok(~m.str.indexOf('four'));
+      assert.ok(~m.str.indexOf('five'));
+      assert.ok(~m.str.indexOf('six'));
 
-              assert.equal(m.id.length, 4);
-              assert.ok(~m.id.indexOf(id1));
-              assert.ok(~m.id.indexOf(id2));
-              assert.ok(~m.id.indexOf(id3));
-              assert.ok(~m.id.indexOf(id4));
+      assert.equal(m.id.length, 4);
+      assert.ok(m.id.find(id => id.toString() === id1.toString()));
+      assert.ok(m.id.find(id => id.toString() === id2.toString()));
+      assert.ok(m.id.find(id => id.toString() === id3.toString()));
+      assert.ok(m.id.find(id => id.toString() === id4.toString()));
 
-              assert.equal(m.date.length, 4);
-              assert.ok(~m.date.indexOf(d1.toString()));
-              assert.ok(~m.date.indexOf(d2.toString()));
-              assert.ok(~m.date.indexOf(d3.toString()));
-              assert.ok(~m.date.indexOf(d4.toString()));
+      assert.equal(m.date.length, 4);
+      assert.ok(~m.date.indexOf(d1.toString()));
+      assert.ok(~m.date.indexOf(d2.toString()));
+      assert.ok(~m.date.indexOf(d3.toString()));
+      assert.ok(~m.date.indexOf(d4.toString()));
 
-              assert.equal(m.doc.length, 4);
-              assert.ok(m.doc.some(function(v) {
-                return v.name === 'Waltz';
-              }));
-              assert.ok(m.doc.some(function(v) {
-                return v.name === 'Dubstep';
-              }));
-              assert.ok(m.doc.some(function(v) {
-                return v.name === 'Polka';
-              }));
-              assert.ok(m.doc.some(function(v) {
-                return v.name === '8bit';
-              }));
+      assert.equal(m.doc.length, 4);
+      assert.ok(m.doc.some(function(v) {
+        return v.name === 'Waltz';
+      }));
+      assert.ok(m.doc.some(function(v) {
+        return v.name === 'Dubstep';
+      }));
+      assert.ok(m.doc.some(function(v) {
+        return v.name === 'Polka';
+      }));
+      assert.ok(m.doc.some(function(v) {
+        return v.name === '8bit';
+      }));
 
-              // test multiple $addToSet
-              m.num.addToSet(7, 8);
-              assert.equal(m.num.length, 8);
-              m.str.addToSet('seven', 'eight');
-              assert.equal(m.str.length, 8);
-              m.id.addToSet(id5, id6);
-              assert.equal(m.id.length, 6);
+      // test multiple $addToSet
+      m.num.addToSet(7, 8);
+      assert.equal(m.num.length, 8);
+      m.str.addToSet('seven', 'eight');
+      assert.equal(m.str.length, 8);
+      m.id.addToSet(id5, id6);
+      assert.equal(m.id.length, 6);
 
-              m.date.addToSet(d5, d6);
-              assert.equal(m.date.length, 6);
+      m.date.addToSet(d5, d6);
+      assert.equal(m.date.length, 6);
 
-              m.doc.addToSet(m.doc[1], { name: 'BigBeat' }, { name: 'Funk' });
-              assert.equal(m.doc.length, 6);
+      m.doc.addToSet(m.doc[1], { name: 'BigBeat' }, { name: 'Funk' });
+      assert.equal(m.doc.length, 6);
 
-              m.save(function(err) {
-                assert.ifError(err);
+      await m.save();
 
-                M.findById(m, function(err, m) {
-                  assert.ifError(err);
+      m = await M.findById(m);
 
-                  assert.equal(m.num.length, 8);
-                  assert.ok(~m.num.indexOf(1));
-                  assert.ok(~m.num.indexOf(2));
-                  assert.ok(~m.num.indexOf(3));
-                  assert.ok(~m.num.indexOf(4));
-                  assert.ok(~m.num.indexOf(5));
-                  assert.ok(~m.num.indexOf(6));
-                  assert.ok(~m.num.indexOf(7));
-                  assert.ok(~m.num.indexOf(8));
+      assert.equal(m.num.length, 8);
+      assert.ok(~m.num.indexOf(1));
+      assert.ok(~m.num.indexOf(2));
+      assert.ok(~m.num.indexOf(3));
+      assert.ok(~m.num.indexOf(4));
+      assert.ok(~m.num.indexOf(5));
+      assert.ok(~m.num.indexOf(6));
+      assert.ok(~m.num.indexOf(7));
+      assert.ok(~m.num.indexOf(8));
 
-                  assert.equal(m.str.length, 8);
-                  assert.ok(~m.str.indexOf('one'));
-                  assert.ok(~m.str.indexOf('two'));
-                  assert.ok(~m.str.indexOf('tres'));
-                  assert.ok(~m.str.indexOf('four'));
-                  assert.ok(~m.str.indexOf('five'));
-                  assert.ok(~m.str.indexOf('six'));
-                  assert.ok(~m.str.indexOf('seven'));
-                  assert.ok(~m.str.indexOf('eight'));
+      assert.equal(m.str.length, 8);
+      assert.ok(~m.str.indexOf('one'));
+      assert.ok(~m.str.indexOf('two'));
+      assert.ok(~m.str.indexOf('tres'));
+      assert.ok(~m.str.indexOf('four'));
+      assert.ok(~m.str.indexOf('five'));
+      assert.ok(~m.str.indexOf('six'));
+      assert.ok(~m.str.indexOf('seven'));
+      assert.ok(~m.str.indexOf('eight'));
 
-                  assert.equal(m.id.length, 6);
-                  assert.ok(~m.id.indexOf(id1));
-                  assert.ok(~m.id.indexOf(id2));
-                  assert.ok(~m.id.indexOf(id3));
-                  assert.ok(~m.id.indexOf(id4));
-                  assert.ok(~m.id.indexOf(id5));
-                  assert.ok(~m.id.indexOf(id6));
+      assert.equal(m.id.length, 6);
+      assert.ok(~m.id.indexOf(id1));
+      assert.ok(~m.id.indexOf(id2));
+      assert.ok(~m.id.indexOf(id3));
+      assert.ok(~m.id.indexOf(id4));
+      assert.ok(~m.id.indexOf(id5));
+      assert.ok(~m.id.indexOf(id6));
 
-                  assert.equal(m.date.length, 6);
-                  assert.ok(~m.date.indexOf(d1.toString()));
-                  assert.ok(~m.date.indexOf(d2.toString()));
-                  assert.ok(~m.date.indexOf(d3.toString()));
-                  assert.ok(~m.date.indexOf(d4.toString()));
-                  assert.ok(~m.date.indexOf(d5.toString()));
-                  assert.ok(~m.date.indexOf(d6.toString()));
+      assert.equal(m.date.length, 6);
+      assert.ok(~m.date.indexOf(d1.toString()));
+      assert.ok(~m.date.indexOf(d2.toString()));
+      assert.ok(~m.date.indexOf(d3.toString()));
+      assert.ok(~m.date.indexOf(d4.toString()));
+      assert.ok(~m.date.indexOf(d5.toString()));
+      assert.ok(~m.date.indexOf(d6.toString()));
 
-                  assert.equal(m.doc.length, 6);
-                  assert.ok(m.doc.some(function(v) {
-                    return v.name === 'Waltz';
-                  }));
-                  assert.ok(m.doc.some(function(v) {
-                    return v.name === 'Dubstep';
-                  }));
-                  assert.ok(m.doc.some(function(v) {
-                    return v.name === 'Polka';
-                  }));
-                  assert.ok(m.doc.some(function(v) {
-                    return v.name === '8bit';
-                  }));
-                  assert.ok(m.doc.some(function(v) {
-                    return v.name === 'BigBeat';
-                  }));
-                  assert.ok(m.doc.some(function(v) {
-                    return v.name === 'Funk';
-                  }));
-                  done();
-                });
-              });
-            });
-          });
-        });
-      });
+      assert.equal(m.doc.length, 6);
+      assert.ok(m.doc.some(function(v) {
+        return v.name === 'Waltz';
+      }));
+      assert.ok(m.doc.some(function(v) {
+        return v.name === 'Dubstep';
+      }));
+      assert.ok(m.doc.some(function(v) {
+        return v.name === 'Polka';
+      }));
+      assert.ok(m.doc.some(function(v) {
+        return v.name === '8bit';
+      }));
+      assert.ok(m.doc.some(function(v) {
+        return v.name === 'BigBeat';
+      }));
+      assert.ok(m.doc.some(function(v) {
+        return v.name === 'Funk';
+      }));
     });
 
-    it('handles sub-documents that do not have an _id gh-1973', function(done) {
+    it('handles sub-documents that do not have an _id gh-1973', async function() {
       const e = new Schema({ name: String, arr: [] }, { _id: false });
       const schema = new Schema({
         doc: [e]
@@ -1161,27 +1225,22 @@ describe('types array', function() {
       const m = new M();
 
       m.doc.addToSet({ name: 'Rap' });
-      m.save(function(error, m) {
-        assert.ifError(error);
-        assert.equal(m.doc.length, 1);
-        assert.equal(m.doc[0].name, 'Rap');
-        m.doc.addToSet({ name: 'House' });
-        assert.equal(m.doc.length, 2);
-        m.save(function(error, m) {
-          assert.ifError(error);
-          assert.equal(m.doc.length, 2);
-          assert.ok(m.doc.some(function(v) {
-            return v.name === 'Rap';
-          }));
-          assert.ok(m.doc.some(function(v) {
-            return v.name === 'House';
-          }));
-          done();
-        });
-      });
+      await m.save();
+      assert.equal(m.doc.length, 1);
+      assert.equal(m.doc[0].name, 'Rap');
+      m.doc.addToSet({ name: 'House' });
+      assert.equal(m.doc.length, 2);
+      await m.save();
+      assert.equal(m.doc.length, 2);
+      assert.ok(m.doc.some(function(v) {
+        return v.name === 'Rap';
+      }));
+      assert.ok(m.doc.some(function(v) {
+        return v.name === 'House';
+      }));
     });
 
-    it('applies setters (gh-3032)', function(done) {
+    it('applies setters (gh-3032)', async function() {
       const ST = db.model('Test', Schema({
         arr: [{
           type: String,
@@ -1189,24 +1248,67 @@ describe('types array', function() {
         }]
       }));
       const m = new ST({ arr: ['ONE', 'TWO'] });
-      m.save(function(err, doc) {
-        assert.ifError(err);
-        assert.equal(doc.arr.length, 2);
-        doc.arr.addToSet('THREE');
-        assert.strictEqual('one', doc.arr[0]);
-        assert.strictEqual('two', doc.arr[1]);
-        assert.strictEqual('three', doc.arr[2]);
+      const doc = await m.save();
+      assert.equal(doc.arr.length, 2);
+      doc.arr.addToSet('THREE');
+      assert.strictEqual('one', doc.arr[0]);
+      assert.strictEqual('two', doc.arr[1]);
+      assert.strictEqual('three', doc.arr[2]);
 
-        doc.save(function(err, doc) {
-          assert.ifError(err);
-          assert.equal(doc.arr.length, 3);
-          assert.strictEqual('one', doc.arr[0]);
-          assert.strictEqual('two', doc.arr[1]);
-          assert.strictEqual('three', doc.arr[2]);
+      await doc.save();
+      assert.equal(doc.arr.length, 3);
+      assert.strictEqual('one', doc.arr[0]);
+      assert.strictEqual('two', doc.arr[1]);
+      assert.strictEqual('three', doc.arr[2]);
+    });
 
-          done();
-        });
+    it('skips UUIDs that are already in the array', function() {
+      const Test = db.model('Test', new Schema({ ids: ['UUID'] }));
+      const uuid1 = '0a1b2c3d-0000-4000-8000-000000000001';
+      const uuid2 = '0a1b2c3d-0000-4000-8000-000000000002';
+      const uuid3 = '0a1b2c3d-0000-4000-8000-000000000003';
+      const doc = new Test({ ids: [uuid1, uuid2] });
+
+      const added = doc.ids.addToSet(uuid1, new mongoose.Types.UUID(uuid2), uuid3);
+      assert.deepStrictEqual(added.map(id => id.toString()), [uuid3]);
+      assert.deepStrictEqual(doc.ids.map(id => id.toString()), [uuid1, uuid2, uuid3]);
+    });
+
+    it('skips Decimal128, Double and Buffer values that are already in the array', function() {
+      const Test = db.model('Test', new Schema({
+        decimals: [Schema.Types.Decimal128],
+        doubles: [Schema.Types.Double],
+        buffers: [Buffer]
+      }));
+      const doc = new Test({
+        decimals: ['1.50'],
+        doubles: [1.5],
+        buffers: [Buffer.from([1])]
       });
+
+      const addedDecimals = doc.decimals.addToSet('1.5', mongoose.Types.Decimal128.fromString('1.5'), '2.5');
+      const addedDoubles = doc.doubles.addToSet(1.5, new mongoose.Types.Double(1.5), 2.5);
+      const addedBuffers = doc.buffers.addToSet(Buffer.from([1]), Buffer.from([2]));
+
+      assert.deepStrictEqual(addedDecimals.map(v => v.toString()), ['2.5']);
+      assert.deepStrictEqual(doc.decimals.map(v => v.toString()), ['1.50', '2.5']);
+      assert.deepStrictEqual(addedDoubles.map(v => v.valueOf()), [2.5]);
+      assert.deepStrictEqual(doc.doubles.map(v => v.valueOf()), [1.5, 2.5]);
+      assert.deepStrictEqual(addedBuffers.map(v => v.toString('hex')), ['02']);
+      assert.deepStrictEqual(doc.buffers.map(v => v.toString('hex')), ['01', '02']);
+    });
+
+    it('works with BigInts', async function() {
+      const Test = db.model('Test', new Schema({ nums: [BigInt] }));
+      const doc = await Test.create({ nums: [1n, 2n] });
+
+      const added = doc.nums.addToSet(2n, 3n);
+      assert.deepStrictEqual(added, [3n]);
+      assert.deepStrictEqual(doc.nums.toObject(), [1n, 2n, 3n]);
+
+      await doc.save();
+      const fromDb = await Test.findById(doc._id).orFail();
+      assert.deepStrictEqual(fromDb.nums.toObject(), [1n, 2n, 3n]);
     });
   });
 
@@ -1282,7 +1384,7 @@ describe('types array', function() {
   });
 
   describe('nonAtomicPush()', function() {
-    it('works', function(done) {
+    it('works', async function() {
       const U = db.model('User', UserSchema);
       const ID = mongoose.Types.ObjectId;
 
@@ -1290,391 +1392,329 @@ describe('types array', function() {
       assert.equal(u.pets.length, 1);
       u.pets.nonAtomicPush(new ID());
       assert.equal(u.pets.length, 2);
-      u.save(function(err) {
-        assert.ifError(err);
-        U.findById(u._id, function(err) {
-          assert.ifError(err);
-          assert.equal(u.pets.length, 2);
-          const id0 = u.pets[0];
-          const id1 = u.pets[1];
-          const id2 = new ID();
-          u.pets.pull(id0);
-          u.pets.nonAtomicPush(id2);
-          assert.equal(u.pets.length, 2);
-          assert.equal(u.pets[0].toString(), id1.toString());
-          assert.equal(u.pets[1].toString(), id2.toString());
-          u.save(function(err) {
-            assert.ifError(err);
-            U.findById(u._id, function(err) {
-              assert.ifError(err);
-              assert.equal(u.pets.length, 2);
-              assert.equal(u.pets[0].toString(), id1.toString());
-              assert.equal(u.pets[1].toString(), id2.toString());
-              done();
-            });
-          });
-        });
-      });
+      await u.save();
+      await U.findById(u._id);
+      assert.equal(u.pets.length, 2);
+      const id0 = u.pets[0];
+      const id1 = u.pets[1];
+      const id2 = new ID();
+      u.pets.pull(id0);
+      u.pets.nonAtomicPush(id2);
+      assert.equal(u.pets.length, 2);
+      assert.equal(u.pets[0].toString(), id1.toString());
+      assert.equal(u.pets[1].toString(), id2.toString());
+      await u.save();
+      await U.findById(u._id);
+      assert.equal(u.pets.length, 2);
+      assert.equal(u.pets[0].toString(), id1.toString());
+      assert.equal(u.pets[1].toString(), id2.toString());
+
     });
   });
 
   describe('sort()', function() {
-    it('order should be saved', function(done) {
+    it('order should be saved', async function() {
       const M = db.model('Test', new Schema({ x: [Number] }));
-      const m = new M({ x: [1, 4, 3, 2] });
-      m.save(function(err) {
-        assert.ifError(err);
-        M.findById(m, function(err, m) {
-          assert.ifError(err);
+      let m = new M({ x: [1, 4, 3, 2] });
+      await m.save();
+      m = await M.findById(m);
 
-          assert.equal(m.x[0], 1);
-          assert.equal(m.x[1], 4);
-          assert.equal(m.x[2], 3);
-          assert.equal(m.x[3], 2);
+      assert.equal(m.x[0], 1);
+      assert.equal(m.x[1], 4);
+      assert.equal(m.x[2], 3);
+      assert.equal(m.x[3], 2);
 
-          m.x.sort();
+      m.x.sort();
 
-          m.save(function(err) {
-            assert.ifError(err);
-            M.findById(m, function(err, m) {
-              assert.ifError(err);
+      await m.save();
+      m = await M.findById(m);
 
-              assert.equal(m.x[0], 1);
-              assert.equal(m.x[1], 2);
-              assert.equal(m.x[2], 3);
-              assert.equal(m.x[3], 4);
+      assert.equal(m.x[0], 1);
+      assert.equal(m.x[1], 2);
+      assert.equal(m.x[2], 3);
+      assert.equal(m.x[3], 4);
 
-              m.x.sort(function(a, b) {
-                return b - a;
-              });
-
-              m.save(function(err) {
-                assert.ifError(err);
-                M.findById(m, function(err, m) {
-                  assert.ifError(err);
-
-                  assert.equal(m.x[0], 4);
-                  assert.equal(m.x[1], 3);
-                  assert.equal(m.x[2], 2);
-                  assert.equal(m.x[3], 1);
-                  done();
-                });
-              });
-            });
-          });
-        });
+      m.x.sort(function(a, b) {
+        return b - a;
       });
+
+      await m.save();
+      m = await M.findById(m);
+
+      assert.equal(m.x[0], 4);
+      assert.equal(m.x[1], 3);
+      assert.equal(m.x[2], 2);
+      assert.equal(m.x[3], 1);
+
     });
   });
 
   describe('set()', function() {
-    function save(doc, cb) {
-      doc.save(function(err) {
-        if (err) {
-          cb(err);
-          return;
-        }
-        doc.constructor.findById(doc._id, cb);
-      });
+    async function save(doc) {
+      await doc.save();
+      return doc.constructor.findById(doc._id);
     }
 
-    it('works combined with other ops', function(done) {
+    it('works combined with other ops', async function() {
       const N = db.model('Test', Schema({ arr: [Number] }));
 
       const m = new N({ arr: [3, 4, 5, 6] });
-      save(m, function(err, doc) {
-        assert.ifError(err);
+      let doc = await save(m);
 
-        assert.equal(doc.arr.length, 4);
-        doc.arr.push(20);
-        doc.arr.set(2, 10);
-        assert.equal(doc.arr.length, 5);
-        assert.equal(doc.arr[2], 10);
-        assert.equal(doc.arr[4], 20);
+      assert.equal(doc.arr.length, 4);
+      doc.arr.push(20);
+      doc.arr.set(2, 10);
+      assert.equal(doc.arr.length, 5);
+      assert.equal(doc.arr[2], 10);
+      assert.equal(doc.arr[4], 20);
 
-        save(doc, function(err, doc) {
-          assert.ifError(err);
-          assert.equal(doc.arr.length, 5);
-          assert.equal(doc.arr[0], 3);
-          assert.equal(doc.arr[1], 4);
-          assert.equal(doc.arr[2], 10);
-          assert.equal(doc.arr[3], 6);
-          assert.equal(doc.arr[4], 20);
+      doc = await save(doc);
+      assert.equal(doc.arr.length, 5);
+      assert.equal(doc.arr[0], 3);
+      assert.equal(doc.arr[1], 4);
+      assert.equal(doc.arr[2], 10);
+      assert.equal(doc.arr[3], 6);
+      assert.equal(doc.arr[4], 20);
 
-          doc.arr.$pop();
-          assert.equal(doc.arr.length, 4);
-          doc.arr.set(4, 99);
-          assert.equal(doc.arr.length, 5);
-          assert.equal(doc.arr[4], 99);
-          doc.arr.remove(10);
-          assert.equal(doc.arr.length, 4);
-          assert.equal(doc.arr[0], 3);
-          assert.equal(doc.arr[1], 4);
-          assert.equal(doc.arr[2], 6);
-          assert.equal(doc.arr[3], 99);
+      doc.arr.$pop();
+      assert.equal(doc.arr.length, 4);
+      doc.arr.set(4, 99);
+      assert.equal(doc.arr.length, 5);
+      assert.equal(doc.arr[4], 99);
+      doc.arr.remove(10);
+      assert.equal(doc.arr.length, 4);
+      assert.equal(doc.arr[0], 3);
+      assert.equal(doc.arr[1], 4);
+      assert.equal(doc.arr[2], 6);
+      assert.equal(doc.arr[3], 99);
 
-          save(doc, function(err, doc) {
-            assert.ifError(err);
-            assert.equal(doc.arr.length, 4);
-            assert.equal(doc.arr[0], 3);
-            assert.equal(doc.arr[1], 4);
-            assert.equal(doc.arr[2], 6);
-            assert.equal(doc.arr[3], 99);
-            done();
-          });
-        });
-      });
+      doc = await save(doc);
+      assert.equal(doc.arr.length, 4);
+      assert.equal(doc.arr[0], 3);
+      assert.equal(doc.arr[1], 4);
+      assert.equal(doc.arr[2], 6);
+      assert.equal(doc.arr[3], 99);
+
     });
 
-    it('works with numbers', function(done) {
+    it('works with numbers', async function() {
       const N = db.model('Test', Schema({ arr: [Number] }));
 
       const m = new N({ arr: [3, 4, 5, 6] });
-      save(m, function(err, doc) {
-        assert.ifError(err);
-        assert.equal(doc.arr.length, 4);
-        doc.arr.set(2, 10);
-        assert.equal(doc.arr.length, 4);
-        assert.equal(doc.arr[2], 10);
-        doc.arr.set(doc.arr.length, 11);
-        assert.equal(doc.arr.length, 5);
-        assert.equal(doc.arr[4], 11);
+      let doc = await save(m);
+      assert.equal(doc.arr.length, 4);
+      doc.arr.set(2, 10);
+      assert.equal(doc.arr.length, 4);
+      assert.equal(doc.arr[2], 10);
+      doc.arr.set(doc.arr.length, 11);
+      assert.equal(doc.arr.length, 5);
+      assert.equal(doc.arr[4], 11);
 
-        save(doc, function(err, doc) {
-          assert.ifError(err);
-          assert.equal(doc.arr.length, 5);
-          assert.equal(doc.arr[0], 3);
-          assert.equal(doc.arr[1], 4);
-          assert.equal(doc.arr[2], 10);
-          assert.equal(doc.arr[3], 6);
-          assert.equal(doc.arr[4], 11);
+      doc = await save(doc);
+      assert.equal(doc.arr.length, 5);
+      assert.equal(doc.arr[0], 3);
+      assert.equal(doc.arr[1], 4);
+      assert.equal(doc.arr[2], 10);
+      assert.equal(doc.arr[3], 6);
+      assert.equal(doc.arr[4], 11);
 
-          // casting + setting beyond current array length
-          doc.arr.set(8, '1');
-          assert.equal(doc.arr.length, 9);
-          assert.strictEqual(1, doc.arr[8]);
-          assert.equal(doc.arr[7], undefined);
+      // casting + setting beyond current array length
+      doc.arr.set(8, '1');
+      assert.equal(doc.arr.length, 9);
+      assert.strictEqual(1, doc.arr[8]);
+      assert.equal(doc.arr[7], undefined);
 
-          save(doc, function(err, doc) {
-            assert.ifError(err);
+      doc = await save(doc);
 
-            assert.equal(doc.arr.length, 9);
-            assert.equal(doc.arr[0], 3);
-            assert.equal(doc.arr[1], 4);
-            assert.equal(doc.arr[2], 10);
-            assert.equal(doc.arr[3], 6);
-            assert.equal(doc.arr[4], 11);
-            assert.equal(doc.arr[5], null);
-            assert.equal(doc.arr[6], null);
-            assert.equal(doc.arr[7], null);
-            assert.strictEqual(1, doc.arr[8]);
-            done();
-          });
-        });
-      });
+      assert.equal(doc.arr.length, 9);
+      assert.equal(doc.arr[0], 3);
+      assert.equal(doc.arr[1], 4);
+      assert.equal(doc.arr[2], 10);
+      assert.equal(doc.arr[3], 6);
+      assert.equal(doc.arr[4], 11);
+      assert.equal(doc.arr[5], null);
+      assert.equal(doc.arr[6], null);
+      assert.equal(doc.arr[7], null);
+      assert.strictEqual(1, doc.arr[8]);
+
     });
 
-    it('works with strings', function(done) {
+    it('works with strings', async function() {
       const S = db.model('Test', Schema({ arr: [String] }));
 
       const m = new S({ arr: [3, 4, 5, 6] });
-      save(m, function(err, doc) {
-        assert.ifError(err);
-        assert.equal(doc.arr.length, '4');
-        doc.arr[2] = 10;
-        assert.equal(doc.arr.length, 4);
-        assert.equal(doc.arr[2], '10');
-        doc.arr.set(doc.arr.length, '11');
-        assert.equal(doc.arr.length, 5);
-        assert.equal(doc.arr[4], '11');
+      let doc = await save(m);
+      assert.equal(doc.arr.length, '4');
+      doc.arr[2] = 10;
+      assert.equal(doc.arr.length, 4);
+      assert.equal(doc.arr[2], '10');
+      doc.arr.set(doc.arr.length, '11');
+      assert.equal(doc.arr.length, 5);
+      assert.equal(doc.arr[4], '11');
 
-        save(doc, function(err, doc) {
-          assert.ifError(err);
-          assert.equal(doc.arr.length, 5);
-          assert.equal(doc.arr[0], '3');
-          assert.equal(doc.arr[1], '4');
-          assert.equal(doc.arr[2], '10');
-          assert.equal(doc.arr[3], '6');
-          assert.equal(doc.arr[4], '11');
+      doc = await save(doc);
+      assert.equal(doc.arr.length, 5);
+      assert.equal(doc.arr[0], '3');
+      assert.equal(doc.arr[1], '4');
+      assert.equal(doc.arr[2], '10');
+      assert.equal(doc.arr[3], '6');
+      assert.equal(doc.arr[4], '11');
 
-          // casting + setting beyond current array length
-          doc.arr.set(8, 'yo');
-          assert.equal(doc.arr.length, 9);
-          assert.strictEqual('yo', doc.arr[8]);
-          assert.equal(doc.arr[7], undefined);
+      // casting + setting beyond current array length
+      doc.arr.set(8, 'yo');
+      assert.equal(doc.arr.length, 9);
+      assert.strictEqual('yo', doc.arr[8]);
+      assert.equal(doc.arr[7], undefined);
 
-          save(doc, function(err, doc) {
-            assert.ifError(err);
+      doc = await save(doc);
 
-            assert.equal(doc.arr.length, '9');
-            assert.equal(doc.arr[0], '3');
-            assert.equal(doc.arr[1], '4');
-            assert.equal(doc.arr[2], '10');
-            assert.equal(doc.arr[3], '6');
-            assert.equal(doc.arr[4], '11');
-            assert.equal(doc.arr[5], null);
-            assert.equal(doc.arr[6], null);
-            assert.equal(doc.arr[7], null);
-            assert.strictEqual('yo', doc.arr[8]);
-            done();
-          });
-        });
-      });
+      assert.equal(doc.arr.length, '9');
+      assert.equal(doc.arr[0], '3');
+      assert.equal(doc.arr[1], '4');
+      assert.equal(doc.arr[2], '10');
+      assert.equal(doc.arr[3], '6');
+      assert.equal(doc.arr[4], '11');
+      assert.equal(doc.arr[5], null);
+      assert.equal(doc.arr[6], null);
+      assert.equal(doc.arr[7], null);
+      assert.strictEqual('yo', doc.arr[8]);
+
     });
 
-    it('works with buffers', function(done) {
+    it('works with buffers', async function() {
       const B = db.model('Test', Schema({ arr: [Buffer] }));
 
       const m = new B({ arr: [[0], Buffer.alloc(1)] });
-      save(m, function(err, doc) {
-        assert.ifError(err);
-        assert.equal(doc.arr.length, 2);
-        assert.ok(doc.arr[0].isMongooseBuffer);
-        assert.ok(doc.arr[1].isMongooseBuffer);
-        doc.arr.set(1, 'nice');
-        assert.equal(doc.arr.length, 2);
-        assert.ok(doc.arr[1].isMongooseBuffer);
-        assert.equal(doc.arr[1].toString('utf8'), 'nice');
-        doc.arr.set(doc.arr.length, [11]);
-        assert.equal(doc.arr.length, 3);
-        assert.equal(doc.arr[2][0], 11);
+      let doc = await save(m);
+      assert.equal(doc.arr.length, 2);
+      assert.ok(doc.arr[0].isMongooseBuffer);
+      assert.ok(doc.arr[1].isMongooseBuffer);
+      doc.arr.set(1, 'nice');
+      assert.equal(doc.arr.length, 2);
+      assert.ok(doc.arr[1].isMongooseBuffer);
+      assert.equal(doc.arr[1].toString('utf8'), 'nice');
+      doc.arr.set(doc.arr.length, [11]);
+      assert.equal(doc.arr.length, 3);
+      assert.equal(doc.arr[2][0], 11);
 
-        save(doc, function(err, doc) {
-          assert.ifError(err);
-          assert.equal(doc.arr.length, 3);
-          assert.ok(doc.arr[0].isMongooseBuffer);
-          assert.ok(doc.arr[1].isMongooseBuffer);
-          assert.ok(doc.arr[2].isMongooseBuffer);
-          assert.equal(doc.arr[0].toString(), '\u0000');
-          assert.equal(doc.arr[1].toString(), 'nice');
-          assert.equal(doc.arr[2][0], 11);
-          done();
-        });
-      });
+      doc = await save(doc);
+      assert.equal(doc.arr.length, 3);
+      assert.ok(doc.arr[0].isMongooseBuffer);
+      assert.ok(doc.arr[1].isMongooseBuffer);
+      assert.ok(doc.arr[2].isMongooseBuffer);
+      assert.equal(doc.arr[0].toString(), '\u0000');
+      assert.equal(doc.arr[1].toString(), 'nice');
+      assert.equal(doc.arr[2][0], 11);
+
     });
 
-    it('works with mixed', function(done) {
+    it('works with mixed', async function() {
       const M = db.model('Test', Schema({ arr: [] }));
 
       const m = new M({ arr: [3, { x: 1 }, 'yes', [5]] });
-      save(m, function(err, doc) {
-        assert.ifError(err);
-        assert.equal(doc.arr.length, 4);
-        doc.arr.set(2, null);
-        assert.equal(doc.arr.length, 4);
-        assert.equal(doc.arr[2], null);
-        doc.arr.set(doc.arr.length, 'last');
-        assert.equal(doc.arr.length, 5);
-        assert.equal(doc.arr[4], 'last');
+      let doc = await save(m);
+      assert.equal(doc.arr.length, 4);
+      doc.arr.set(2, null);
+      assert.equal(doc.arr.length, 4);
+      assert.equal(doc.arr[2], null);
+      doc.arr.set(doc.arr.length, 'last');
+      assert.equal(doc.arr.length, 5);
+      assert.equal(doc.arr[4], 'last');
 
-        save(doc, function(err, doc) {
-          assert.ifError(err);
+      doc = await save(doc);
 
-          assert.equal(doc.arr.length, 5);
-          assert.equal(doc.arr[0], 3);
-          assert.strictEqual(1, doc.arr[1].x);
-          assert.equal(doc.arr[2], null);
-          assert.ok(Array.isArray(doc.arr[3]));
-          assert.equal(doc.arr[3][0], 5);
-          assert.equal(doc.arr[4], 'last');
+      assert.equal(doc.arr.length, 5);
+      assert.equal(doc.arr[0], 3);
+      assert.strictEqual(1, doc.arr[1].x);
+      assert.equal(doc.arr[2], null);
+      assert.ok(Array.isArray(doc.arr[3]));
+      assert.equal(doc.arr[3][0], 5);
+      assert.equal(doc.arr[4], 'last');
 
-          doc.arr.set(8, Infinity);
-          assert.equal(doc.arr.length, 9);
-          assert.strictEqual(Infinity, doc.arr[8]);
-          assert.equal(doc.arr[7], undefined);
+      doc.arr.set(8, Infinity);
+      assert.equal(doc.arr.length, 9);
+      assert.strictEqual(Infinity, doc.arr[8]);
+      assert.equal(doc.arr[7], undefined);
 
-          doc.arr.push(Buffer.alloc(0));
-          assert.equal(doc.arr[9].toString(), '');
-          assert.equal(doc.arr.length, 10);
+      doc.arr.push(Buffer.alloc(0));
+      assert.equal(doc.arr[9].toString(), '');
+      assert.equal(doc.arr.length, 10);
 
-          save(doc, function(err, doc) {
-            assert.ifError(err);
+      doc = await save(doc);
+      assert.equal(doc.arr.length, 10);
+      assert.equal(doc.arr[0], 3);
+      assert.strictEqual(1, doc.arr[1].x);
+      assert.equal(doc.arr[2], null);
+      assert.ok(Array.isArray(doc.arr[3]));
+      assert.equal(doc.arr[3][0], 5);
+      assert.equal(doc.arr[4], 'last');
+      assert.strictEqual(null, doc.arr[5]);
+      assert.strictEqual(null, doc.arr[6]);
+      assert.strictEqual(null, doc.arr[7]);
+      assert.strictEqual(Infinity, doc.arr[8]);
+      // arr[9] is actually a mongodb Binary since mixed won't cast to buffer
+      assert.equal(doc.arr[9].toString(), '');
 
-            assert.equal(doc.arr.length, 10);
-            assert.equal(doc.arr[0], 3);
-            assert.strictEqual(1, doc.arr[1].x);
-            assert.equal(doc.arr[2], null);
-            assert.ok(Array.isArray(doc.arr[3]));
-            assert.equal(doc.arr[3][0], 5);
-            assert.equal(doc.arr[4], 'last');
-            assert.strictEqual(null, doc.arr[5]);
-            assert.strictEqual(null, doc.arr[6]);
-            assert.strictEqual(null, doc.arr[7]);
-            assert.strictEqual(Infinity, doc.arr[8]);
-            // arr[9] is actually a mongodb Binary since mixed won't cast to buffer
-            assert.equal(doc.arr[9].toString(), '');
 
-            done();
-          });
-        });
-      });
     });
 
-    it('works with sub-docs', function(done) {
+    it('works with sub-docs', async function() {
       const D = db.model('Test', Schema({ arr: [{ name: String }] }));
 
       const m = new D({ arr: [{ name: 'aaron' }, { name: 'moombahton ' }] });
-      save(m, function(err, doc) {
-        assert.ifError(err);
-        assert.equal(doc.arr.length, 2);
-        doc.arr[0] = { name: 'vdrums' };
-        assert.equal(doc.arr.length, 2);
-        assert.equal(doc.arr[0].name, 'vdrums');
-        doc.arr.set(doc.arr.length, { name: 'Restrepo' });
-        assert.equal(doc.arr.length, 3);
-        assert.equal(doc.arr[2].name, 'Restrepo');
+      let doc = await save(m);
+      assert.equal(doc.arr.length, 2);
+      doc.arr[0] = { name: 'vdrums' };
+      assert.equal(doc.arr.length, 2);
+      assert.equal(doc.arr[0].name, 'vdrums');
+      doc.arr.set(doc.arr.length, { name: 'Restrepo' });
+      assert.equal(doc.arr.length, 3);
+      assert.equal(doc.arr[2].name, 'Restrepo');
 
-        save(doc, function(err, doc) {
-          assert.ifError(err);
+      doc = await save(doc);
 
-          // validate
-          assert.equal(doc.arr.length, 3);
-          assert.equal(doc.arr[0].name, 'vdrums');
-          assert.equal(doc.arr[1].name, 'moombahton ');
-          assert.equal(doc.arr[2].name, 'Restrepo');
+      // validate
+      assert.equal(doc.arr.length, 3);
+      assert.equal(doc.arr[0].name, 'vdrums');
+      assert.equal(doc.arr[1].name, 'moombahton ');
+      assert.equal(doc.arr[2].name, 'Restrepo');
 
-          doc.arr.set(10, { name: 'temple of doom' });
-          assert.equal(doc.arr.length, 11);
-          assert.equal(doc.arr[10].name, 'temple of doom');
-          assert.equal(doc.arr[9], null);
+      doc.arr.set(10, { name: 'temple of doom' });
+      assert.equal(doc.arr.length, 11);
+      assert.equal(doc.arr[10].name, 'temple of doom');
+      assert.equal(doc.arr[9], null);
 
-          save(doc, function(err, doc) {
-            assert.ifError(err);
+      doc = await save(doc);
 
-            // validate
-            assert.equal(doc.arr.length, 11);
-            assert.equal(doc.arr[0].name, 'vdrums');
-            assert.equal(doc.arr[1].name, 'moombahton ');
-            assert.equal(doc.arr[2].name, 'Restrepo');
-            assert.equal(doc.arr[3], null);
-            assert.equal(doc.arr[9], null);
-            assert.equal(doc.arr[10].name, 'temple of doom');
+      // validate
+      assert.equal(doc.arr.length, 11);
+      assert.equal(doc.arr[0].name, 'vdrums');
+      assert.equal(doc.arr[1].name, 'moombahton ');
+      assert.equal(doc.arr[2].name, 'Restrepo');
+      assert.equal(doc.arr[3], null);
+      assert.equal(doc.arr[9], null);
+      assert.equal(doc.arr[10].name, 'temple of doom');
 
-            doc.arr.remove(doc.arr[0]);
-            doc.arr.set(7, { name: 7 });
-            assert.strictEqual('7', doc.arr[7].name);
-            assert.equal(doc.arr.length, 10);
+      doc.arr.remove(doc.arr[0]);
+      doc.arr.set(7, { name: 7 });
+      assert.strictEqual('7', doc.arr[7].name);
+      assert.equal(doc.arr.length, 10);
 
-            save(doc, function(err, doc) {
-              assert.ifError(err);
+      doc = await save(doc);
 
-              assert.equal(doc.arr.length, 10);
-              assert.equal(doc.arr[0].name, 'moombahton ');
-              assert.equal(doc.arr[1].name, 'Restrepo');
-              assert.equal(doc.arr[2], null);
-              assert.ok(doc.arr[7]);
-              assert.strictEqual('7', doc.arr[7].name);
-              assert.equal(doc.arr[8], null);
-              assert.equal(doc.arr[9].name, 'temple of doom');
+      assert.equal(doc.arr.length, 10);
+      assert.equal(doc.arr[0].name, 'moombahton ');
+      assert.equal(doc.arr[1].name, 'Restrepo');
+      assert.equal(doc.arr[2], null);
+      assert.ok(doc.arr[7]);
+      assert.strictEqual('7', doc.arr[7].name);
+      assert.equal(doc.arr[8], null);
+      assert.equal(doc.arr[9].name, 'temple of doom');
 
-              done();
-            });
-          });
-        });
-      });
+
     });
 
-    it('applies setters (gh-3032)', function(done) {
+    it('applies setters (gh-3032)', async function() {
       const ST = db.model('Test', Schema({
         arr: [{
           type: String,
@@ -1683,27 +1723,21 @@ describe('types array', function() {
       }));
 
       const m = new ST({ arr: ['ONE', 'TWO'] });
-      save(m, function(err, doc) {
-        assert.ifError(err);
-        assert.equal(doc.arr.length, 2);
-        doc.arr.set(0, 'THREE');
-        assert.strictEqual('three', doc.arr[0]);
-        assert.strictEqual('two', doc.arr[1]);
-        doc.arr[doc.arr.length] = 'FOUR';
-        assert.strictEqual('three', doc.arr[0]);
-        assert.strictEqual('two', doc.arr[1]);
-        assert.strictEqual('four', doc.arr[2]);
+      let doc = await save(m);
+      assert.equal(doc.arr.length, 2);
+      doc.arr.set(0, 'THREE');
+      assert.strictEqual('three', doc.arr[0]);
+      assert.strictEqual('two', doc.arr[1]);
+      doc.arr[doc.arr.length] = 'FOUR';
+      assert.strictEqual('three', doc.arr[0]);
+      assert.strictEqual('two', doc.arr[1]);
+      assert.strictEqual('four', doc.arr[2]);
 
-        save(doc, function(err, doc) {
-          assert.ifError(err);
-          assert.equal(doc.arr.length, 3);
-          assert.strictEqual('three', doc.arr[0]);
-          assert.strictEqual('two', doc.arr[1]);
-          assert.strictEqual('four', doc.arr[2]);
-
-          done();
-        });
-      });
+      doc = await save(doc);
+      assert.equal(doc.arr.length, 3);
+      assert.strictEqual('three', doc.arr[0]);
+      assert.strictEqual('two', doc.arr[1]);
+      assert.strictEqual('four', doc.arr[2]);
     });
   });
 
@@ -1745,12 +1779,12 @@ describe('types array', function() {
   });
 
   describe('setting a doc array', function() {
-    it('should adjust path positions', function(done) {
+    it('should adjust path positions', async function() {
       const D = db.model('Test', new Schema({
         em1: [new Schema({ name: String })]
       }));
 
-      const d = new D({
+      let d = new D({
         em1: [
           { name: 'pos0' },
           { name: 'pos1' },
@@ -1758,35 +1792,27 @@ describe('types array', function() {
         ]
       });
 
-      d.save(function(err) {
-        assert.ifError(err);
-        D.findById(d, function(err, d) {
-          assert.ifError(err);
+      await d.save();
+      d = await D.findById(d);
 
-          const n = d.em1.slice();
-          n[2].name = 'position two';
-          let x = [];
-          x[1] = n[2];
-          x[2] = n[1];
-          x = x.filter(Boolean);
-          d.em1 = x;
+      const n = d.em1.slice();
+      n[2].name = 'position two';
+      let x = [];
+      x[1] = n[2];
+      x[2] = n[1];
+      x = x.filter(Boolean);
+      d.em1 = x;
 
-          d.save(function(err) {
-            assert.ifError(err);
-            D.findById(d, function(err, d) {
-              assert.ifError(err);
-              assert.equal(d.em1[0].name, 'position two');
-              assert.equal(d.em1[1].name, 'pos1');
-              done();
-            });
-          });
-        });
-      });
+      await d.save();
+      d = await D.findById(d);
+      assert.equal(d.em1[0].name, 'position two');
+      assert.equal(d.em1[1].name, 'pos1');
+
     });
   });
 
   describe('paths with similar names', function() {
-    it('should be saved', function(done) {
+    it('should be saved', async function() {
       const D = db.model('Test', new Schema({
         account: {
           role: String,
@@ -1795,108 +1821,76 @@ describe('types array', function() {
         em: [new Schema({ name: String })]
       }));
 
-      const d = new D({
+      let d = new D({
         account: { role: 'teacher', roles: ['teacher', 'admin'] },
         em: [{ name: 'bob' }]
       });
 
-      d.save(function(err) {
-        assert.ifError(err);
-        D.findById(d, function(err, d) {
-          assert.ifError(err);
+      await d.save();
+      d = await D.findById(d);
 
-          d.account.role = 'president';
-          d.account.roles = ['president', 'janitor'];
-          d.em[0].name = 'memorable';
-          d.em = [{ name: 'frida' }];
+      d.account.role = 'president';
+      d.account.roles = ['president', 'janitor'];
+      d.em[0].name = 'memorable';
+      d.em = [{ name: 'frida' }];
 
-          d.save(function(err) {
-            assert.ifError(err);
-            D.findById(d, function(err, d) {
-              assert.ifError(err);
-              assert.equal(d.account.role, 'president');
-              assert.equal(d.account.roles.length, 2);
-              assert.equal(d.account.roles[0], 'president');
-              assert.equal(d.account.roles[1], 'janitor');
-              assert.equal(d.em.length, 1);
-              assert.equal(d.em[0].name, 'frida');
-              done();
-            });
-          });
-        });
-      });
+      await d.save();
+      d = await D.findById(d);
+      assert.equal(d.account.role, 'president');
+      assert.equal(d.account.roles.length, 2);
+      assert.equal(d.account.roles[0], 'president');
+      assert.equal(d.account.roles[1], 'janitor');
+      assert.equal(d.em.length, 1);
+      assert.equal(d.em[0].name, 'frida');
+
     });
   });
 
   describe('of number', function() {
-    it('allows null and undefined', function(done) {
+    it('allows null and undefined', async function() {
       const schema = new Schema({ x: [Number] });
       const M = db.model('Test', schema);
       let m;
 
       m = new M({ x: [1, null, 3] });
-      m.save(function(err) {
-        assert.ifError(err);
+      await m.save();
 
-        m = new M({ x: [1, undefined, 3] });
-        m.save(function(err) {
-          assert.ifError(err);
+      m = new M({ x: [1, undefined, 3] });
+      await m.save();
+      m.x = [1,, 3]; // eslint-disable-line no-sparse-arrays
+      await m.save();
+      assert.strictEqual(m.x[1], void 0);
+      m.x.set(1, 2);
+      await m.save();
+      assert.deepEqual(m.toObject().x, [1, 2, 3]);
 
-          m.x = [1,, 3]; // eslint-disable-line no-sparse-arrays
-          m.save(function(err) {
-            assert.ifError(err);
-            assert.strictEqual(m.x[1], void 0);
-            m.x.set(1, 2);
-            m.save(function(err) {
-              assert.ifError(err);
-              assert.deepEqual(m.toObject().x, [1, 2, 3]);
-              done();
-            });
-          });
-        });
-      });
     });
   });
 
   describe('bug fixes', function() {
-    it('modifying subdoc props and manipulating the array works (gh-842)', function(done) {
+    it('modifying subdoc props and manipulating the array works (gh-842)', async function() {
       const schema = new Schema({ em: [new Schema({ username: String })] });
       const M = db.model('Test', schema);
-      const m = new M({ em: [{ username: 'Arrietty' }] });
+      let m = new M({ em: [{ username: 'Arrietty' }] });
 
-      m.save(function(err) {
-        assert.ifError(err);
-        M.findById(m, function(err, m) {
-          assert.ifError(err);
-          assert.equal(m.em[0].username, 'Arrietty');
+      await m.save();
+      m = await M.findById(m);
+      assert.equal(m.em[0].username, 'Arrietty');
 
-          m.em[0].username = 'Shawn';
-          m.em.push({ username: 'Homily' });
-          m.save(function(err) {
-            assert.ifError(err);
+      m.em[0].username = 'Shawn';
+      m.em.push({ username: 'Homily' });
+      await m.save();
+      m = await M.findById(m);
+      assert.equal(m.em.length, 2);
+      assert.equal(m.em[0].username, 'Shawn');
+      assert.equal(m.em[1].username, 'Homily');
 
-            M.findById(m, function(err, m) {
-              assert.ifError(err);
-              assert.equal(m.em.length, 2);
-              assert.equal(m.em[0].username, 'Shawn');
-              assert.equal(m.em[1].username, 'Homily');
-
-              m.em[0].username = 'Arrietty';
-              m.em[1].remove();
-              m.save(function(err) {
-                assert.ifError(err);
-
-                M.findById(m, function(err, m) {
-                  assert.ifError(err);
-                  assert.equal(m.em.length, 1);
-                  assert.equal(m.em[0].username, 'Arrietty');
-                  done();
-                });
-              });
-            });
-          });
-        });
-      });
+      m.em[0].username = 'Arrietty';
+      m.em[1].deleteOne();
+      await m.save();
+      m = await M.findById(m);
+      assert.equal(m.em.length, 1);
+      assert.equal(m.em[0].username, 'Arrietty');
     });
 
     it('toObject returns a vanilla JavaScript array (gh-9540)', function() {
@@ -1916,33 +1910,25 @@ describe('types array', function() {
       assert.deepStrictEqual(arr, [1, 2, 3]);
     });
 
-    it('pushing top level arrays and subarrays works (gh-1073)', function(done) {
+    it('pushing top level arrays and subarrays works (gh-1073)', async function() {
       const schema = new Schema({ em: [new Schema({ sub: [String] })] });
       const M = db.model('Test', schema);
-      const m = new M({ em: [{ sub: [] }] });
-      m.save(function() {
-        M.findById(m, function(err, m) {
-          assert.ifError(err);
+      let m = new M({ em: [{ sub: [] }] });
+      await m.save();
+      m = await M.findById(m);
 
-          m.em[m.em.length - 1].sub.push('a');
-          m.em.push({ sub: [] });
+      m.em[m.em.length - 1].sub.push('a');
+      m.em.push({ sub: [] });
 
-          assert.equal(m.em.length, 2);
-          assert.equal(m.em[0].sub.length, 1);
+      assert.equal(m.em.length, 2);
+      assert.equal(m.em[0].sub.length, 1);
 
-          m.save(function(err) {
-            assert.ifError(err);
+      await m.save();
 
-            M.findById(m, function(err, m) {
-              assert.ifError(err);
-              assert.equal(m.em.length, 2);
-              assert.equal(m.em[0].sub.length, 1);
-              assert.equal(m.em[0].sub[0], 'a');
-              done();
-            });
-          });
-        });
-      });
+      m = await M.findById(m);
+      assert.equal(m.em.length, 2);
+      assert.equal(m.em[0].sub.length, 1);
+      assert.equal(m.em[0].sub[0], 'a');
     });
 
     it('finding ids by string (gh-4011)', function(done) {
@@ -1985,7 +1971,7 @@ describe('types array', function() {
         arr.num1.push({ x: 1 });
         arr.num1.push(9);
         arr.num1.push('woah');
-      } catch (err) {
+      } catch {
         threw1 = true;
       }
 
@@ -1995,7 +1981,7 @@ describe('types array', function() {
         arr.num2.push({ x: 1 });
         arr.num2.push(9);
         arr.num2.push('woah');
-      } catch (err) {
+      } catch {
         threw2 = true;
       }
 
@@ -2007,7 +1993,7 @@ describe('types array', function() {
   describe('removing from an array atomically using MongooseArray#remove', function() {
     let B;
 
-    before(function(done) {
+    before(function() {
       const schema = new Schema({
         numbers: ['number'],
         numberIds: [{ _id: 'number', name: 'string' }],
@@ -2017,42 +2003,28 @@ describe('types array', function() {
       });
 
       B = db.model('BlogPost', schema);
-      done();
     });
 
-    it('works', function(done) {
+    it('works', async function() {
       const post = new B();
       post.numbers.push(1, 2, 3);
 
-      post.save(function(err) {
-        assert.ifError(err);
+      await post.save();
+      let doc = await B.findById(post._id);
 
-        B.findById(post._id, function(err, doc) {
-          assert.ifError(err);
+      doc.numbers.remove('1');
+      await doc.save();
 
-          doc.numbers.remove('1');
-          doc.save(function(err) {
-            assert.ifError(err);
+      doc = await B.findById(post.get('_id'));
 
-            B.findById(post.get('_id'), function(err, doc) {
-              assert.ifError(err);
+      assert.equal(doc.numbers.length, 2);
+      doc.numbers.remove('2', '3');
 
-              assert.equal(doc.numbers.length, 2);
-              doc.numbers.remove('2', '3');
+      await doc.save();
 
-              doc.save(function(err) {
-                assert.ifError(err);
+      doc = await B.findById(post._id);
+      assert.equal(doc.numbers.length, 0);
 
-                B.findById(post._id, function(err, doc) {
-                  assert.ifError(err);
-                  assert.equal(doc.numbers.length, 0);
-                  done();
-                });
-              });
-            });
-          });
-        });
-      });
     });
 
     describe('with subdocs', function() {
@@ -2062,87 +2034,55 @@ describe('types array', function() {
         });
       }
 
-      it('supports passing strings', function(done) {
-        const post = new B({ stringIds: docs('a b c d'.split(' ')) });
-        post.save(function(err) {
-          assert.ifError(err);
-          B.findById(post, function(err, post) {
-            assert.ifError(err);
-            post.stringIds.remove('b');
-            post.save(function(err) {
-              assert.ifError(err);
-              B.findById(post, function(err, post) {
-                assert.ifError(err);
-                assert.equal(post.stringIds.length, 3);
-                assert.ok(!post.stringIds.id('b'));
-                done();
-              });
-            });
-          });
-        });
+      it('supports passing strings', async function() {
+        let post = new B({ stringIds: docs('a b c d'.split(' ')) });
+        await post.save();
+        post = await B.findById(post);
+        post.stringIds.remove('b');
+        await post.save();
+        post = await B.findById(post);
+        assert.equal(post.stringIds.length, 3);
+        assert.ok(!post.stringIds.id('b'));
+
       });
-      it('supports passing numbers', function(done) {
-        const post = new B({ numberIds: docs([1, 2, 3, 4]) });
-        post.save(function(err) {
-          assert.ifError(err);
-          B.findById(post, function(err, post) {
-            assert.ifError(err);
-            post.numberIds.remove(2, 4);
-            post.save(function(err) {
-              assert.ifError(err);
-              B.findById(post, function(err, post) {
-                assert.ifError(err);
-                assert.equal(post.numberIds.length, 2);
-                assert.ok(!post.numberIds.id(2));
-                assert.ok(!post.numberIds.id(4));
-                done();
-              });
-            });
-          });
-        });
+      it('supports passing numbers', async function() {
+        let post = new B({ numberIds: docs([1, 2, 3, 4]) });
+        await post.save();
+        post = await B.findById(post);
+        post.numberIds.remove(2, 4);
+        await post.save();
+        post = await B.findById(post);
+        assert.equal(post.numberIds.length, 2);
+        assert.ok(!post.numberIds.id(2));
+        assert.ok(!post.numberIds.id(4));
+
       });
-      it('supports passing objectids', function(done) {
+      it('supports passing objectids', async function() {
         const OID = mongoose.Types.ObjectId;
         const a = new OID();
         const b = new OID();
         const c = new OID();
-        const post = new B({ oidIds: docs([a, b, c]) });
-        post.save(function(err) {
-          assert.ifError(err);
-          B.findById(post, function(err, post) {
-            assert.ifError(err);
-            post.oidIds.remove(a, c);
-            post.save(function(err) {
-              assert.ifError(err);
-              B.findById(post, function(err, post) {
-                assert.ifError(err);
-                assert.equal(post.oidIds.length, 1);
-                assert.ok(!post.oidIds.id(a));
-                assert.ok(!post.oidIds.id(c));
-                done();
-              });
-            });
-          });
-        });
+        let post = new B({ oidIds: docs([a, b, c]) });
+        await post.save();
+        post = await B.findById(post);
+        post.oidIds.remove(a, c);
+        await post.save();
+        post = await B.findById(post);
+        assert.equal(post.oidIds.length, 1);
+        assert.ok(!post.oidIds.id(a));
+        assert.ok(!post.oidIds.id(c));
+
       });
-      it('supports passing buffers', function(done) {
-        const post = new B({ bufferIds: docs(['a', 'b', 'c', 'd']) });
-        post.save(function(err) {
-          assert.ifError(err);
-          B.findById(post, function(err, post) {
-            assert.ifError(err);
-            post.bufferIds.remove(Buffer.from('a'));
-            post.save(function(err) {
-              assert.ifError(err);
-              B.findById(post, function(err, post) {
-                assert.ifError(err);
-                assert.equal(post.bufferIds.length, 3);
-                assert.ok(!post.bufferIds.id(Buffer.from('a')));
-                done();
-              });
-            });
-          });
-        });
+      it('supports passing buffers', async function() {
+        let post = new B({ bufferIds: docs(['a', 'b', 'c', 'd']) });
+        await post.save();
+        post = await B.findById(post);
+        post.bufferIds.remove(Buffer.from('a'));
+        await post.save();
+        post = await B.findById(post);
+        assert.equal(post.bufferIds.length, 3);
+        assert.ok(!post.bufferIds.id(Buffer.from('a')));
+
       });
     });
   });
@@ -2257,5 +2197,213 @@ describe('types array', function() {
     assert.ifError(user.validateSync());
 
     m.Schema.Types.Array.options.castNonArrays = true;
+  });
+
+  it('supports `castNonArrays` property option on document arrays', async function() {
+    const Model = db.model('Test', new Schema({
+      docArr: { castNonArrays: false, type: [{ name: String }] }
+    }));
+
+    const doc = new Model({ docArr: { name: 'fail' } });
+    const err = await doc.validate().then(() => null, err => err);
+    assert.ok(err);
+    assert.equal(err.errors['docArr'].name, 'CastError');
+
+    const m = new mongoose.Mongoose();
+    m.Schema.Types.DocumentArray.options.castNonArrays = false;
+    const Model2 = m.model('Test', new m.Schema({
+      docArr: { castNonArrays: true, type: [{ name: String }] }
+    }));
+
+    const doc2 = new Model2({ docArr: { name: 'good' } });
+    m.Schema.Types.DocumentArray.options.castNonArrays = true;
+    await doc2.validate();
+    assert.deepStrictEqual(doc2.docArr.map(d => d.name), ['good']);
+  });
+
+  it('respects `castNonArrays` property option on nested arrays', async function() {
+    const matrixPathFalse = { castNonArrays: false, type: [[Number]] };
+    const Model = db.model('TestNestedCastNonArraysFalse', new Schema({ matrix: matrixPathFalse }));
+
+    // Path option `false` rejects non-array values even though the global default is `true`.
+    const doc = new Model({ matrix: 5 });
+    const err = await doc.validate().then(() => null, err => err);
+    assert.ok(err);
+    assert.equal(err.errors['matrix'].name, 'CastError');
+
+    // Valid nested arrays are unchanged by the option.
+    const okDoc = new Model({ matrix: [[1, 2], [3]] });
+    await okDoc.validate();
+    assert.deepStrictEqual(okDoc.matrix, [[1, 2], [3]]);
+
+    // Unset path option still wraps non-array values to the array's depth (default unchanged).
+    const Model2 = db.model('TestNestedCastNonArraysDefault', new Schema({ matrix: [[Number]] }));
+    const doc2 = new Model2({ matrix: 5 });
+    await doc2.validate();
+    assert.deepStrictEqual(doc2.matrix, [[5]]);
+
+    // Global option precedence: global `false` applies when the path option is
+    // unset, and the path option overrides the global option in both directions.
+    // Schema type constructors and their static options are shared across Mongoose
+    // instances, so save and restore the global value.
+    const previousGlobal = mongoose.Schema.Types.Array.options.castNonArrays;
+    mongoose.Schema.Types.Array.options.castNonArrays = false;
+    try {
+      const GlobalFalse = db.model('TestNestedCastNonArraysGlobalFalse', new Schema({ matrix: [[Number]] }));
+      const gDoc = new GlobalFalse({ matrix: 5 });
+      const err2 = await gDoc.validate().then(() => null, err => err);
+      assert.ok(err2);
+      assert.equal(err2.errors['matrix'].name, 'CastError');
+
+      // `castNonArrays` doesn't propagate to nested arrays, so set it on both levels
+      const PathTrue = db.model('TestNestedCastNonArraysPathTrue', new Schema({
+        matrix: { castNonArrays: true, type: [{ type: [Number], castNonArrays: true }] }
+      }));
+      const doc3 = new PathTrue({ matrix: 5 });
+      await doc3.validate();
+      assert.deepStrictEqual(doc3.matrix, [[5]]);
+
+      const PathFalse = db.model('TestNestedCastNonArraysGlobalFalsePathFalse', new Schema({ matrix: matrixPathFalse }));
+      const pfDoc = new PathFalse({ matrix: 5 });
+      const err3 = await pfDoc.validate().then(() => null, err => err);
+      assert.ok(err3);
+      assert.equal(err3.errors['matrix'].name, 'CastError');
+    } finally {
+      mongoose.Schema.Types.Array.options.castNonArrays = previousGlobal;
+    }
+    assert.equal(mongoose.Schema.Types.Array.options.castNonArrays, true);
+  });
+
+  describe('`castNonArrays` on nested arrays', function() {
+    // Returns the path of the single CastError that `value` causes on `matrix`
+    async function getCastErrorPath(Model, value) {
+      const err = await new Model({ matrix: value }).validate().then(() => null, err => err);
+      assert.ok(err, `expected ${JSON.stringify(value)} to fail casting`);
+      const paths = Object.keys(err.errors);
+      assert.equal(paths.length, 1);
+      assert.equal(err.errors[paths[0]].name, 'CastError');
+      return paths[0];
+    }
+
+    async function castMatrix(Model, value) {
+      const doc = new Model({ matrix: value });
+      await doc.validate();
+      return doc.toObject().matrix;
+    }
+
+    it('applies only to the array it is set on', async function() {
+      // Outer array only: the inner array still wraps
+      const OuterFalse = db.model('Test', new Schema({
+        matrix: { castNonArrays: false, type: [[Number]] }
+      }));
+      assert.equal(await getCastErrorPath(OuterFalse, 5), 'matrix');
+      assert.deepStrictEqual(await castMatrix(OuterFalse, [5]), [[5]]);
+      assert.deepStrictEqual(await castMatrix(OuterFalse, [1, 2]), [[1, 2]]);
+
+      // Both arrays: options on a nested array definition are kept, not dropped
+      const bothFalseSchema = new Schema({
+        matrix: { castNonArrays: false, type: [{ type: [Number], castNonArrays: false }] }
+      });
+      assert.strictEqual(bothFalseSchema.path('matrix').embeddedSchemaType.options.castNonArrays, false);
+      const BothFalse = db.model('Test2', bothFalseSchema);
+      assert.equal(await getCastErrorPath(BothFalse, 5), 'matrix');
+      assert.equal(await getCastErrorPath(BothFalse, [5]), 'matrix.0');
+      assert.equal(await getCastErrorPath(BothFalse, [1, 2]), 'matrix.0');
+      assert.deepStrictEqual(await castMatrix(BothFalse, [[1, 2]]), [[1, 2]]);
+
+      // Inner array only: the outer array wraps a scalar, but the inner array rejects it,
+      // and the outer array's setters don't wrap `[1, 2]` past the inner array's option
+      const InnerFalse = db.model('Test3', new Schema({
+        matrix: [{ type: [Number], castNonArrays: false }]
+      }));
+      assert.equal(await getCastErrorPath(InnerFalse, 5), 'matrix.0');
+      assert.equal(await getCastErrorPath(InnerFalse, [5]), 'matrix.0');
+      assert.equal(await getCastErrorPath(InnerFalse, [1, 2]), 'matrix.0');
+      assert.deepStrictEqual(await castMatrix(InnerFalse, [[1, 2]]), [[1, 2]]);
+    });
+
+    it('each array\'s option overrides the global option for that array only', async function() {
+      const previousGlobal = mongoose.Schema.Types.Array.options.castNonArrays;
+      mongoose.Schema.Types.Array.options.castNonArrays = false;
+      try {
+        const NoOptions = db.model('Test', new Schema({ matrix: [[Number]] }));
+        assert.equal(await getCastErrorPath(NoOptions, 5), 'matrix');
+        assert.equal(await getCastErrorPath(NoOptions, [5]), 'matrix.0');
+
+        // Outer array only: the inner array uses the global `false`
+        const OuterTrue = db.model('Test2', new Schema({
+          matrix: { castNonArrays: true, type: [[Number]] }
+        }));
+        assert.equal(await getCastErrorPath(OuterTrue, 5), 'matrix.0');
+        assert.equal(await getCastErrorPath(OuterTrue, [5]), 'matrix.0');
+        assert.equal(await getCastErrorPath(OuterTrue, [1, 2]), 'matrix.0');
+
+        const BothTrue = db.model('Test3', new Schema({
+          matrix: { castNonArrays: true, type: [{ type: [Number], castNonArrays: true }] }
+        }));
+        assert.deepStrictEqual(await castMatrix(BothTrue, 5), [[5]]);
+        assert.deepStrictEqual(await castMatrix(BothTrue, [5]), [[5]]);
+        assert.deepStrictEqual(await castMatrix(BothTrue, [1, 2]), [[1, 2]]);
+
+        // Inner array only: the outer array uses the global `false`
+        const InnerTrue = db.model('Test4', new Schema({
+          matrix: [{ type: [Number], castNonArrays: true }]
+        }));
+        assert.equal(await getCastErrorPath(InnerTrue, 5), 'matrix');
+        assert.deepStrictEqual(await castMatrix(InnerTrue, [5]), [[5]]);
+        assert.deepStrictEqual(await castMatrix(InnerTrue, [1, 2]), [[1, 2]]);
+      } finally {
+        mongoose.Schema.Types.Array.options.castNonArrays = previousGlobal;
+      }
+    });
+  });
+
+  it('supports setting nested arrays directly (gh-13372)', function() {
+    const Test = db.model('Test', new Schema({ intArr: [[Number]] }));
+
+    const intArr = [[1, 2], [3, 4]];
+    const doc = Test.hydrate({ intArr });
+
+    doc.intArr[0][0] = 2;
+    doc.intArr[1][1] = 5;
+    assert.deepStrictEqual(doc.getChanges(), {
+      $set: {
+        'intArr.0.0': 2,
+        'intArr.1.1': 5
+      }
+    });
+  });
+
+  it('calls array setters (gh-11380)', function() {
+    let called = 0;
+    const Test = db.model('Test', new Schema({
+      intArr: [{
+        type: Number,
+        set: v => {
+          ++called;
+          return Math.floor(v);
+        }
+      }]
+    }));
+
+    assert.equal(called, 0);
+    const doc = new Test({ intArr: [3.14] });
+    assert.deepStrictEqual(doc.intArr, [3]);
+    assert.equal(called, 1);
+
+    doc.intArr.push(2.718);
+    assert.deepStrictEqual(doc.intArr, [3, 2]);
+    assert.equal(called, 2);
+  });
+
+  it('does not mutate SchemaArray setters order when casting an array-valued query filter (gh-16372)', function() {
+    const schema = new Schema({ nums: { type: [Number], set: v => v } });
+    schema.path('nums').set(v => v);
+    const originalOrder = schema.path('nums').setters.slice();
+    const M = db.model('Test', schema);
+
+    M.find({ nums: [1, 2, 3] }).cast(M);
+
+    assert.deepStrictEqual(schema.path('nums').setters, originalOrder);
   });
 });
